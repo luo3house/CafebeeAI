@@ -108,7 +108,7 @@ const PAGE_SCRIPT = `
       });
       setStatus("Ready");
       line("container ready, workdir = " + container.workdir);
-      line("load the demo project, run `npm install`, then `npm run dev` to get a live preview.");
+      line("load the demo project, run 'npm install', then 'npm run dev' to get a live preview.");
     } catch (e) {
       setStatus("Container unavailable", true);
       line("boot failed: " + (e && e.message ? e.message : String(e)));
@@ -158,7 +158,7 @@ const PAGE_SCRIPT = `
         line("could not write " + path + ": " + (e && e.message ? e.message : String(e)));
       }
     }
-    line("demo ready - next: `npm install`, then `npm run dev`");
+    line("demo ready - next: 'npm install', then 'npm run dev'");
   }
 
   function submit() {
