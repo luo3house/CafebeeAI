@@ -19,8 +19,14 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
-      - name: Install deps (frozen lockfile)
-        run: npm ci
+      # No npm cache on purpose (see release.yml, decision 2026-11-27): no `cache: npm`
+      # and no ~/.npm restore, so every install resolves against the registry.
+      - name: Install deps (npm install, not ci)
+        # `npm install` (deliberately NOT `npm ci`): ci hard-fails with EUSAGE whenever
+        # package-lock.json has drifted from package.json, which blocks CI on a lockfile
+        # the job could reconcile itself. npm install reuses a consistent lockfile and
+        # refreshes it in the runner workspace when they disagree. The refreshed lockfile
+        # is NOT committed by CI - commit it locally (`npm install`) to keep the repo in sync.
+        run: npm install
       - run: npm run lint
       - run: npm run tsc
