@@ -1,0 +1,250 @@
+name: Release Canary APK
+
+# Rule 32 (canary channel): the stable channel freezes a version once released; this second
+# channel rebuilds a prerelease from the latest main commit on every push. Both channels share
+# the same source tree and are fully independent (separate workflow, separate tag namespace
+# github-canary-*, separate applicationId, separate dotenv file).
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+# Independent from the stable channel's group. Canary has no "frozen version" semantics, so a
+# newer push simply cancels the in-flight build instead of queueing behind it.
+concurrency:
+  group: release-canary
+  cancel-in-progress: true
+
+jobs:
+  decide:
+    name: Decide whether to build the canary
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      need_build: ${{ steps.check.outputs.need_build }}
+      version: ${{ steps.version.outputs.version }}
+      version_code: ${{ steps.version.outputs.version_code }}
+      tag: ${{ steps.version.outputs.tag }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce main branch (workflow_dispatch only)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_NAME" != "main" ]; then
+            echo "::error::Manual dispatch is only allowed from main (got '$GITHUB_REF_NAME')"
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read canary identity from .env.github_canary
+        id: version
+        run: |
+          set -euo pipefail
+          if [ ! -f .env.github_canary ]; then
+            echo "::error::.env.github_canary not found; cannot determine canary version"
+            exit 1
+          fi
+          env_ver="$(sed -n -e 's/^APP_VERSION=//p' .env.github_canary)"
+          if [ -z "$env_ver" ]; then
+            echo "::error::.env.github_canary missing APP_VERSION"
+            exit 1
+          fi
+          if [[ ! "$env_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::APP_VERSION '$env_ver' in .env.github_canary is not X.Y.Z"
+            exit 1
+          fi
+          env_code="$(sed -n -e 's/^APP_VERSION_CODE=//p' .env.github_canary)"
+          if [[ ! "${env_code:-x}" =~ ^[0-9]+$ ]]; then
+            echo "::error::.env.github_canary missing a numeric APP_VERSION_CODE (got '$env_code')"
+            exit 1
+          fi
+          echo "version=$env_ver" >> "$GITHUB_OUTPUT"
+          echo "version_code=$env_code" >> "$GITHUB_OUTPUT"
+          echo "tag=github-canary-$env_ver" >> "$GITHUB_OUTPUT"
+
+      - name: Compare versionCode against the stable channel
+        id: check
+        env:
+          STABLE_FILE: .env.github
+          CANARY_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "$STABLE_FILE" ]; then
+            echo "::error::$STABLE_FILE not found; cannot compare version codes"
+            exit 1
+          fi
+          stable_code="$(sed -n -e 's/^APP_VERSION_CODE=//p' "$STABLE_FILE")"
+          if [[ ! "${stable_code:-x}" =~ ^[0-9]+$ ]]; then
+            echo "::error::$STABLE_FILE missing a numeric APP_VERSION_CODE (got '$stable_code')"
+            exit 1
+          fi
+          # Strictly greater only: a canary must never shadow the stable release that just
+          # shipped, so equal or behind = stay idle (green skip, not a failure).
+          if [ "$CANARY_CODE" -le "$stable_code" ]; then
+            echo "::notice::Canary versionCode $CANARY_CODE <= stable $stable_code; canary channel stays idle. Bump APP_VERSION_CODE in .env.github_canary above the stable code to resume"
+            echo "need_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Canary versionCode $CANARY_CODE > stable $stable_code; need build"
+          echo "need_build=true" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: Build & publish prerelease canary APK
+    needs: decide
+    if: needs.decide.outputs.need_build == 'true'
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.decide.outputs.version }}
+      VERSION_CODE: ${{ needs.decide.outputs.version_code }}
+      TAG: ${{ needs.decide.outputs.tag }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node (engines >= 22.11.0)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: npm
+
+      - name: Setup JDK 17 (AGP 8.12)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Ensure NDK 27.1.12297006 (ubuntu-latest fallback)
+        run: |
+          ndkpath="$ANDROID_HOME/ndk/27.1.12297006"
+          if [ -d "$ndkpath" ]; then
+            echo "Using preinstalled $ndkpath"
+          else
+            echo "Installing NDK from cmdline-tools ($ANDROID_HOME)"
+            # `yes` + pipefail = SIGPIPE 141 trap; ignore. sdkmanager is idempotent.
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" || true
+            [ -d "$ndkpath" ] || { echo "::error::NDK 27.1.12297006 not at $ndkpath after install attempt"; exit 1; }
+          fi
+
+      - name: Install deps (frozen lockfile)
+        run: npm ci
+
+      - name: Quality gate (rule 32 / AGENTS.md)
+        run: |
+          npm run lint
+          npm run tsc
+
+      - name: Stamp APP_BUILD_AT (UTC now) into .env.github_canary before gradle reads it
+        run: |
+          set -euo pipefail
+          sed -i "s/^APP_BUILD_AT=.*/APP_BUILD_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)/" .env.github_canary
+
+      - name: Materialize release.keystore (gitignored) under android/app/
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$KS_B64" | base64 -d > android/app/release.keystore
+          ls -l android/app/release.keystore
+
+      - name: Write android/key.properties (gitignored; storeFile = android/app/release.keystore)
+        env:
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEY_ALIAS" ]; then
+            echo "::error::ANDROID_KEY_ALIAS secret must be set in GitHub repo settings."
+            exit 1
+          fi
+          printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$KS_PASS" "$KEY_ALIAS" "$KS_PASS" > android/key.properties
+          echo "Configured key.properties; storeFile path relative to android/app."
+
+      - name: Build signed githubCanary-flavor APK (assembleGithubCanaryRelease, arm64-v8a)
+        env:
+          # Narrow native compilation to arm64-v8a only (flavor ndk.abiFilters only filters
+          # packaging; the ABI list for CMake build tasks comes from reactNativeArchitectures).
+          ORG_GRADLE_PROJECT_reactNativeArchitectures: arm64-v8a
+        run: npm run build:apk:canary
+
+      - name: Locate & verify APK signature (must be release-signed, not debug)
+        id: apk
+        run: |
+          set -euo pipefail
+          # The AGP output path mirrors the camelCase flavor name; glob instead of hardcoding it.
+          apk="$(find android/app/build/outputs/apk -type f -name '*.apk' -ipath '*githubcanary*' | head -1)"
+          if [ -z "$apk" ]; then
+            echo "::error::No githubCanary APK produced under android/app/build/outputs/apk"
+            find android/app/build/outputs/apk -type f -name '*.apk' || true
+            exit 1
+          fi
+          echo "APK: $apk"
+          # minSdk 26 => only v2/v3, so keytool -printcert -jarfile shows nothing. Use apksigner.
+          AS=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | tail -1)
+          if [ -z "$AS" ]; then
+            echo "WARN: apksigner not found under \$ANDROID_HOME/build-tools; skip signature print"
+          else
+            "$AS" verify --print-certs "$apk"
+          fi
+          echo "path=$apk" >> "$GITHUB_OUTPUT"
+
+      - name: Delete the previous canary release & tag (rebuilt from scratch on every push)
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Deleting existing canary release ${TAG} (with its tag)"
+            gh release delete "$TAG" --yes --cleanup-tag
+          elif gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" > /dev/null 2>&1; then
+            echo "Deleting orphan canary tag ${TAG}"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}"
+          else
+            echo "No previous canary release/tag for ${TAG}"
+          fi
+
+      - name: Publish prerelease canary and upload APK asset
+        run: |
+          set -euo pipefail
+          apk="${{ steps.apk.outputs.path }}"
+          # Rule 32: artifact naming follows dotenv APP_NAME (single source of truth)
+          app_name="$(sed -n -e 's/^APP_NAME=//p' .env.github_canary)"
+          app_name="${app_name:-CafebeeAI}"
+          renamed="${app_name}-${VERSION}-canary-arm64-v8a.apk"
+          cp "$apk" "$renamed"
+
+          # --prerelease only: canary must never take the "Latest" slot from the stable channel.
+          gh release create "$TAG" \
+            --generate-notes \
+            --title "${app_name} ${VERSION} (Canary)" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            "$renamed"
+
+          # `gh release create` refuses `--notes` together with `--generate-notes`, so the banner
+          # is spliced in afterwards: banner first, auto-generated notes below it. The banner is a
+          # single-line YAML scalar whose \n escapes printf '%b' turns into real newlines.
+          banner="$(printf '%b' "> **Canary build** - rebuilt from the latest \`main\` commit (versionCode ${VERSION_CODE}) on every push.\n>\n> Not a stable release: expect breakage, keep the stable channel installed alongside, and report what breaks.\n")"
+          generated="$(gh release view "$TAG" --json body -q .body || true)"
+          if [ -n "$generated" ]; then
+            body="$(printf '%s\n\n%s' "$banner" "$generated")"
+          else
+            body="$banner"
+          fi
+          # --prerelease is repeated so an edit can never hand the Latest slot to the canary.
+          gh release edit "$TAG" --notes "$body" --prerelease
+          echo
+          echo "Final canary release:"
+          gh release view "$TAG" || true
