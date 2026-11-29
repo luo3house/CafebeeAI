@@ -126,10 +126,57 @@ const PAGE_SCRIPT = `
 
   function join(dir, name) { return dir === "/" ? "/" + name : dir + "/" + name; }
 
+  /**
+   * Facts first, guesses never. `crossOriginIsolated` alone cannot tell "the headers never arrived" apart from
+   * "this WebView refuses to isolate", and those have opposite fixes - so a same-origin self-fetch reads the
+   * document's own response headers back (COOP/COEP are not in the forbidden response-header list).
+   */
+  async function diagnose() {
+    var out = [];
+    out.push("document url = " + location.href);
+    var iso = false;
+    try { iso = window.crossOriginIsolated === true; } catch (e) {}
+    out.push("crossOriginIsolated = " + iso);
+    var sab = "missing";
+    try { sab = typeof SharedArrayBuffer === "function" ? "available" : "missing"; } catch (e) {}
+    out.push("SharedArrayBuffer = " + sab + " (gated behind cross-origin isolation since Chrome 92, so it is a symptom, not a cause)");
+    var sw = "missing";
+    try { sw = navigator.serviceWorker ? "available" : "missing"; } catch (e) {}
+    out.push("navigator.serviceWorker = " + sw);
+    out.push("userAgent = " + navigator.userAgent);
+    try {
+      var res = await fetch(location.href, { cache: "no-store" });
+      var coop = res.headers.get("cross-origin-opener-policy");
+      var coep = res.headers.get("cross-origin-embedder-policy");
+      out.push("response status = " + res.status);
+      out.push("response COOP = " + (coop === null ? "(absent)" : coop));
+      out.push("response COEP = " + (coep === null ? "(absent)" : coep));
+    } catch (e) {
+      out.push("header probe failed: " + (e && e.message ? e.message : String(e)));
+    }
+    return out;
+  }
+
   async function boot() {
+    // vConsole is injected asynchronously and wraps `console` when it installs; without a beat the diagnostics
+    // below would only exist in the on-page pane and never reach its Log panel.
+    await new Promise(function (resolve) { setTimeout(resolve, 500); });
+    line("--- sandbox diagnostics ---");
+    try {
+      var facts = await diagnose();
+      for (var i = 0; i < facts.length; i++) line(facts[i]);
+    } catch (e) {
+      line("diagnostics failed: " + (e && e.message ? e.message : String(e)));
+    }
+    line("---------------------------");
+
     try {
       if (window.crossOriginIsolated !== true) {
-        throw new Error("the page is not cross-origin isolated (SharedArrayBuffer is unavailable)");
+        setStatus("Not cross-origin isolated", true);
+        line("boot failed: the page is not cross-origin isolated, so the container cannot start.");
+        line("check the two response lines above: '(absent)' means the headers never reached this document (server side),");
+        line("while values present alongside crossOriginIsolated = false means this WebView does not enable isolation.");
+        return;
       }
       setStatus("Booting the container…");
       line("loading @webcontainer/api from esm.sh");
@@ -149,7 +196,7 @@ const PAGE_SCRIPT = `
     } catch (e) {
       setStatus("Container unavailable", true);
       line("boot failed: " + (e && e.message ? e.message : String(e)));
-      line("this page needs a network connection and a WebView with service workers + SharedArrayBuffer.");
+      line("this page also needs a network connection (the container runtime is fetched from its vendor CDN).");
     }
   }
 
