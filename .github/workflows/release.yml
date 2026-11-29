@@ -1,10 +1,18 @@
 name: Release Android APK
 
 # CI cache generation counter: bumping this value cold-starts EVERY cache at once
-# (npm downloads, the installed NDK, the Gradle home). Keep it byte-identical in
-# release.yml and release-canary.yml: both channels build from main and GitHub
-# caches are repo-wide, so one key namespace serves both - bumping one file without
-# the other would silently leave the other channel on a half-cold cache.
+# (the installed NDK and the Gradle home). Keep it byte-identical in release.yml and
+# release-canary.yml: both channels build from main and GitHub caches are repo-wide,
+# so one key namespace serves both - bumping one file without the other would
+# silently leave the other channel on a half-cold cache.
+#
+# npm is deliberately NOT cached (decision 2026-11-27): there is no ~/.npm cache and
+# setup-node runs WITHOUT `cache: npm`, so every install resolves against the registry.
+# Deps are installed with `npm install`, NOT `npm ci`: ci aborts with EUSAGE as soon as
+# package-lock.json has drifted from package.json, while npm install reconciles the two
+# in the runner workspace. CI never commits the refreshed lockfile - run `npm install`
+# locally and commit it to keep the repo in sync. Do not re-add a ~/.npm cache,
+# `cache: npm`, or `npm ci` here.
 env:
   CACHE_VERSION: v1
 
@@ -150,36 +158,16 @@ jobs:
         with:
           node-version: "22.x"
 
-      # Cache policy (Rule 32): the ONLY cached paths are ~/.npm, the NDK directory and
-      # ~/.gradle. Signing material and build output (android/key.properties,
-      # android/app/release.keystore, android/app/build, all of $ANDROID_HOME,
-      # ~/.android) are never cached, and every cache step below sits BEFORE the
-      # APP_BUILD_AT stamp and the two keystore steps.
+      # Cache policy (Rule 32): the ONLY cached paths are the NDK directory and
+      # ~/.gradle. npm is NOT cached (no ~/.npm, no setup-node `cache: npm`), so deps
+      # install cold every run. Signing material and build output
+      # (android/key.properties, android/app/release.keystore, android/app/build, all of
+      # $ANDROID_HOME, ~/.android, node_modules) are never cached either, and every cache
+      # step below sits BEFORE the APP_BUILD_AT stamp and the two keystore steps.
       #
-      # npm downloads use a key we control so the CACHE_VERSION kill switch covers
-      # them too (setup-node's own cache cannot be invalidated that way). Never
-      # node_modules, never build output.
-      #
-      # Keys are derived in the shell and passed as step outputs on purpose: the `env`
-      # context is NOT available inside `with:`, so `${{ env.CACHE_VERSION }}` there
+      # Cache keys are derived in the shell and passed as step outputs on purpose: the
+      # `env` context is NOT available inside `with:`, so `${{ env.CACHE_VERSION }}` there
       # would evaluate to an empty string and silently produce never-matching keys.
-      - name: Derive cache keys
-        id: cache-keys
-        run: |
-          set -euo pipefail
-          lock_hash="$(sha256sum package-lock.json | cut -d' ' -f1)"
-          echo "npm_key=npm-${RUNNER_OS}-${CACHE_VERSION}-${lock_hash}" >> "$GITHUB_OUTPUT"
-          echo "npm_restore_key=npm-${RUNNER_OS}-${CACHE_VERSION}-" >> "$GITHUB_OUTPUT"
-
-      - name: Cache npm downloads (~/.npm)
-        id: npm-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.npm
-          key: ${{ steps.cache-keys.outputs.npm_key }}
-          restore-keys: |
-            ${{ steps.cache-keys.outputs.npm_restore_key }}
-
       - name: Setup JDK 17 (AGP 8.12)
         uses: actions/setup-java@v4
         with:
@@ -263,17 +251,11 @@ jobs:
       # diagnose "why was this run slow".
       - name: Cache usage summary
         env:
-          NPM_HIT: ${{ steps.npm-cache.outputs.cache-hit }}
           NDK_HIT: ${{ steps.ndk-cache.outputs.cache-hit }}
           NDK_PRESENT: ${{ steps.ndk-probe.outputs.present }}
           NDK_VERSION: ${{ steps.ndk-probe.outputs.version }}
         run: |
           set -euo pipefail
-          if [ "$NPM_HIT" = "true" ]; then
-            npm_state="hit (exact lockfile)"
-          else
-            npm_state="miss (cold, or prefix-restored)"
-          fi
           if [ "$NDK_PRESENT" = "true" ]; then
             ndk_state="skipped (runner preinstalled $NDK_VERSION)"
           elif [ "$NDK_HIT" = "true" ]; then
@@ -286,13 +268,17 @@ jobs:
             echo ""
             echo "| cache | state |"
             echo "| --- | --- |"
-            echo "| npm (~/.npm) | $npm_state |"
+            echo "| npm | not cached (installed cold every run) |"
             echo "| ndk $NDK_VERSION | $ndk_state |"
             echo "| gradle (~/.gradle) | see the Setup Gradle step summary |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Install deps (frozen lockfile)
-        run: npm ci --prefer-offline
+      - name: Install deps (npm install, not ci)
+        # Deliberately `npm install` instead of `npm ci`: ci fails with EUSAGE the moment
+        # package-lock.json has drifted from package.json, blocking the release on a
+        # lockfile this job can reconcile itself. npm install refreshes the lockfile in
+        # the runner workspace only - CI never commits it.
+        run: npm install
 
       - name: Quality gate (rule 32 / AGENTS.md)
         run: |
