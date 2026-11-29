@@ -7,7 +7,7 @@
  * Differences from eval-host that are not cosmetic:
  * - `source={{ uri }}` instead of `source={{ html }}`: the page must live on a real loopback origin to be a
  *   secure, cross-origin-isolated context (WebContainer needs a service worker + SharedArrayBuffer).
- * - `domStorageEnabled` / `databaseEnabled` are ON: the container keeps its file system in IndexedDB.
+ * - `domStorageEnabled` is ON: the container keeps its file system in IndexedDB.
  * - navigation is limited to the loopback origin; nothing else may load.
  */
 import React, { useCallback, useEffect, useMemo, useRef } from "react"
@@ -25,6 +25,13 @@ import {
   registerSender,
   unregisterSender,
 } from "../../state/buildflow"
+
+/**
+ * The page is served from `http://127.0.0.1:<random port>`; patterns rather than the concrete origin, since the
+ * port only exists after the loopback server starts (the per-request guard below stays authoritative).
+ * Module-level constant: an inline array would be a new value on every render.
+ */
+const LOOPBACK_WHITELIST = ["http://127.0.0.1:*"]
 
 export function BuildHost() {
   const snap = useSnapshot(buildflow)
@@ -102,13 +109,14 @@ function BuildRunner({ sessionId, origin }: { sessionId: string; origin: string 
       <WebView<{}>
         ref={ref}
         source={source}
-        originWhitelist={[origin]}
+        originWhitelist={LOOPBACK_WHITELIST}
         onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
         onMessage={onMessage}
         onError={onError}
         javaScriptEnabled
+        // The container keeps its file system in IndexedDB; domStorageEnabled is the switch this WebView build
+        // exposes for persistent page storage (there is no separate `databaseEnabled` prop in v14 typings).
         domStorageEnabled
-        databaseEnabled
         setSupportMultipleWindows={false}
         allowFileAccess={false}
         allowFileAccessFromFileURLs={false}

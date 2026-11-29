@@ -172,7 +172,9 @@ async function launch(job: BuildJob): Promise<void> {
     for (let attempt = 0; attempt < 40; attempt++) {
       if (job.settled) return
       if (senders.has(sessionId)) break
-      await new Promise((r) => setTimeout(r, 50))
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 50)
+      })
     }
     void beginJob(sessionId)
     return
