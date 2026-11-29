@@ -5,6 +5,14 @@ name: Release Canary APK
 # share the same source tree and are fully independent (separate workflow, separate tag namespace
 # github-canary-*, separate applicationId, separate dotenv file).
 
+# CI cache generation counter: bumping this value cold-starts EVERY cache at once
+# (npm downloads, the installed NDK, the Gradle home). Keep it byte-identical in
+# release.yml and release-canary.yml: both channels build from main and GitHub
+# caches are repo-wide, so one key namespace serves both - bumping one file without
+# the other would silently leave the other channel on a half-cold cache.
+env:
+  CACHE_VERSION: v1
+
 on:
   push:
     branches:
@@ -119,7 +127,36 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22.x"
-          cache: npm
+
+      # Cache policy (Rule 32): the ONLY cached paths are ~/.npm, the NDK directory and
+      # ~/.gradle. Signing material and build output (android/key.properties,
+      # android/app/release.keystore, android/app/build, all of $ANDROID_HOME,
+      # ~/.android) are never cached, and every cache step below sits BEFORE the
+      # APP_BUILD_AT stamp and the two keystore steps.
+      #
+      # npm downloads use a key we control so the CACHE_VERSION kill switch covers
+      # them too (setup-node's own cache cannot be invalidated that way). Never
+      # node_modules, never build output.
+      #
+      # Keys are derived in the shell and passed as step outputs on purpose: the `env`
+      # context is NOT available inside `with:`, so `${{ env.CACHE_VERSION }}` there
+      # would evaluate to an empty string and silently produce never-matching keys.
+      - name: Derive cache keys
+        id: cache-keys
+        run: |
+          set -euo pipefail
+          lock_hash="$(sha256sum package-lock.json | cut -d' ' -f1)"
+          echo "npm_key=npm-${RUNNER_OS}-${CACHE_VERSION}-${lock_hash}" >> "$GITHUB_OUTPUT"
+          echo "npm_restore_key=npm-${RUNNER_OS}-${CACHE_VERSION}-" >> "$GITHUB_OUTPUT"
+
+      - name: Cache npm downloads (~/.npm)
+        id: npm-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ steps.cache-keys.outputs.npm_key }}
+          restore-keys: |
+            ${{ steps.cache-keys.outputs.npm_restore_key }}
 
       - name: Setup JDK 17 (AGP 8.12)
         uses: actions/setup-java@v4
@@ -127,21 +164,113 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Ensure NDK 27.1.12297006 (ubuntu-latest fallback)
+      # The NDK is the most expensive non-Gradle download (~2 GB) and the runner image
+      # does not reliably preinstall the version android/build.gradle pins. The version
+      # is read from android/build.gradle (single source of truth - no mirror literal to
+      # keep in sync) and the absolute path is exported, because actions/cache does not
+      # expand ${ANDROID_HOME} inside `path:`.
+      - name: Probe NDK version and location
+        id: ndk-probe
         run: |
-          ndkpath="$ANDROID_HOME/ndk/27.1.12297006"
+          set -euo pipefail
+          # No pipe (`... | head -1` under pipefail can trip a SIGPIPE 141 from the producer).
+          # android/build.gradle is the single source of truth: `ndkVersion = "27.1.12297006"`.
+          ndk_version="$(awk -F'"' '/ndkVersion/ {print $2; exit}' android/build.gradle)"
+          if [[ ! "$ndk_version" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::Could not read a valid ndkVersion from android/build.gradle (got '$ndk_version')"
+            exit 1
+          fi
+          ndkpath="$ANDROID_HOME/ndk/$ndk_version"
+          present=false
+          if [ -d "$ndkpath" ]; then present=true; fi
+          echo "version=$ndk_version" >> "$GITHUB_OUTPUT"
+          echo "path=$ndkpath" >> "$GITHUB_OUTPUT"
+          echo "present=$present" >> "$GITHUB_OUTPUT"
+          echo "cache_key=ndk-${ndk_version}-${CACHE_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "NDK $ndk_version expected at $ndkpath (already present: $present)"
+
+      # Restore only when the image lacks the NDK: extracting a ~2 GB archive over a
+      # directory the runner already ships would be pure waste.
+      - name: Restore cached NDK
+        id: ndk-cache
+        if: steps.ndk-probe.outputs.present == 'false'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.ndk-probe.outputs.path }}
+          key: ${{ steps.ndk-probe.outputs.cache_key }}
+
+      - name: Ensure NDK ${{ steps.ndk-probe.outputs.version }} (ubuntu-latest fallback)
+        id: ndk-ensure
+        run: |
+          set -euo pipefail
+          ndkpath="${{ steps.ndk-probe.outputs.path }}"
           if [ -d "$ndkpath" ]; then
-            echo "Using preinstalled $ndkpath"
+            echo "Using $ndkpath"
+            echo "installed=false" >> "$GITHUB_OUTPUT"
           else
             echo "Installing NDK from cmdline-tools ($ANDROID_HOME)"
             # `yes` + pipefail = SIGPIPE 141 trap; ignore. sdkmanager is idempotent.
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" || true
-            [ -d "$ndkpath" ] || { echo "::error::NDK 27.1.12297006 not at $ndkpath after install attempt"; exit 1; }
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${{ steps.ndk-probe.outputs.version }}" || true
+            [ -d "$ndkpath" ] || { echo "::error::NDK not at $ndkpath after install attempt"; exit 1; }
+            echo "installed=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # Save only what this run actually downloaded: a cached or preinstalled NDK must
+      # not re-upload 2 GB on every build.
+      - name: Save NDK to cache
+        if: steps.ndk-cache.outputs.cache-hit != 'true' && steps.ndk-ensure.outputs.installed == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.ndk-probe.outputs.path }}
+          key: ${{ steps.ndk-probe.outputs.cache_key }}
+
+      # Gradle dependency / wrapper / artifact-transform cache. Keying and pruning are
+      # the action's job (gradle files + wrapper + JDK/Gradle version). Deliberately NOT
+      # enabled here: configuration cache, local build cache, parallel execution,
+      # --no-daemon - android/gradle.properties stays untouched (the 4g daemon heap and
+      # the "jetifier stays out" history still apply).
+      - name: Setup Gradle (dependency + wrapper cache)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
+          build-root-directory: android
+
+      # Hit/miss only - cache names, never file contents. This is the one cheap place to
+      # diagnose "why was this run slow".
+      - name: Cache usage summary
+        env:
+          NPM_HIT: ${{ steps.npm-cache.outputs.cache-hit }}
+          NDK_HIT: ${{ steps.ndk-cache.outputs.cache-hit }}
+          NDK_PRESENT: ${{ steps.ndk-probe.outputs.present }}
+          NDK_VERSION: ${{ steps.ndk-probe.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$NPM_HIT" = "true" ]; then
+            npm_state="hit (exact lockfile)"
+          else
+            npm_state="miss (cold, or prefix-restored)"
+          fi
+          if [ "$NDK_PRESENT" = "true" ]; then
+            ndk_state="skipped (runner preinstalled $NDK_VERSION)"
+          elif [ "$NDK_HIT" = "true" ]; then
+            ndk_state="hit"
+          else
+            ndk_state="miss"
+          fi
+          {
+            echo "### CI cache (CACHE_VERSION=$CACHE_VERSION)"
+            echo ""
+            echo "| cache | state |"
+            echo "| --- | --- |"
+            echo "| npm (~/.npm) | $npm_state |"
+            echo "| ndk $NDK_VERSION | $ndk_state |"
+            echo "| gradle (~/.gradle) | see the Setup Gradle step summary |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Install deps (frozen lockfile)
-        run: npm ci
+        run: npm ci --prefer-offline
 
       - name: Quality gate (rule 32 / AGENTS.md)
         run: |
