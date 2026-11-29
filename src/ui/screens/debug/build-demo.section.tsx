@@ -8,6 +8,8 @@
  */
 import React, { useState } from "react"
 import { StyleSheet, Text, View } from "react-native"
+import { useNavigation } from "@react-navigation/native"
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack"
 import { useTheme } from "react-native-paper"
 import ReactNativeBlobUtil from "react-native-blob-util"
 import { fs, type MD3Theme } from "../../../app/app.ui.theme"
@@ -16,6 +18,7 @@ import { joinPath, ensureDir, writeText, statOf, unlinkRecursive, exists } from 
 import { dropStaging } from "../../../core/build-sandbox"
 import { requestBuild } from "../../../state/buildflow"
 import { showToast } from "../../../state/toast"
+import type { RootStackParamList } from "../../../app/app.ui.navigator"
 
 type Row = { stage: string; ok: boolean; ms: number; detail: string }
 
@@ -63,6 +66,7 @@ async function writeFixture(): Promise<string> {
 
 export function BuildDemoSection() {
   const theme = useTheme<MD3Theme>()
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>()
   const [rows, setRows] = useState<Row[]>([])
   const [busy, setBusy] = useState(false)
 
@@ -120,7 +124,12 @@ export function BuildDemoSection() {
       </Text>
       <View style={styles.row}>
         <TagButton label={busy ? "Building…" : "Run build demo"} onPress={() => void run()} />
+        <TagButton label="Open sandbox playground" tone="neutral" onPress={() => navigation.navigate("SandboxPlayground")} />
       </View>
+      <Text style={[styles.hint, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 12) }]}>
+        The playground opens a visible WebContainer where you can type commands and preview a dev server. There is one sandbox slot, so opening it cancels a
+        running build and discards the installed node_modules.
+      </Text>
       {rows.map((r, i) => (
         <Text
           key={`${r.stage}-${i}`}

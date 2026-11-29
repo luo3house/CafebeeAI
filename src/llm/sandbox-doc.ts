@@ -34,7 +34,7 @@ export const BUILD_OFFLINE_ERROR = "The build sandbox needs a network connection
  * Network policy for the sandbox page (rule 40): the project's first sanctioned outbound surface, so it is a
  * fixed allow-list rather than "anything goes". Everything outside the package sources stays dead.
  */
-const CSP = [
+export const SANDBOX_CSP = [
   "default-src 'none'",
   "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://esm.sh https://*.esm.sh https://*.stackblitz.io https://stackblitz.com https://*.webcontainer.io https://cdn.jsdelivr.net",
   "style-src 'self' 'unsafe-inline'",
@@ -313,7 +313,7 @@ boot();
 export function buildSandboxDoc(): string {
   return (
     "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
-    `<meta http-equiv="Content-Security-Policy" content="${CSP}">` +
+    `<meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}">` +
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
     "<title>Build sandbox</title></head><body>" +
     PAGE_SCRIPT +
