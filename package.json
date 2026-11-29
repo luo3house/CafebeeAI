@@ -6,6 +6,7 @@
     "start": "react-native start --port 13081",
     "android": "cross-env ENVFILE=.env.dev react-native run-android --mode=devDebug --appId=io.github.luo3house.cafebeeai.dev --port 13081",
     "build:apk": "cross-env ENVFILE=.env.github react-native build-android --tasks=assembleGithubRelease",
+    "build:apk:canary": "cross-env ENVFILE=.env.github_canary react-native build-android --tasks=assembleGithubCanaryRelease",
     "ios": "react-native run-ios --port 13081",
     "web": "webpack serve --mode development --config webpack.config.js --open",
     "build:web": "webpack --mode production --config webpack.config.js",

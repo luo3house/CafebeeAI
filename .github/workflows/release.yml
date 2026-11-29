@@ -66,6 +66,27 @@ jobs:
           echo "version=$env_ver" >> "$GITHUB_OUTPUT"
           echo "tag=github-$env_ver" >> "$GITHUB_OUTPUT"
 
+      - name: Warn if the canary channel is idle
+        # Informational only: the canary channel (release-canary.yml) freezes itself once the
+        # stable versionCode catches up. Never fails and never changes stable behaviour.
+        run: |
+          set -uo pipefail
+          if [ ! -f .env.github_canary ]; then
+            echo "No .env.github_canary; canary channel not configured"
+            exit 0
+          fi
+          stable_code="$(sed -n -e 's/^APP_VERSION_CODE=//p' .env.github)"
+          canary_code="$(sed -n -e 's/^APP_VERSION_CODE=//p' .env.github_canary)"
+          if [[ ! "${stable_code:-x}" =~ ^[0-9]+$ || ! "${canary_code:-x}" =~ ^[0-9]+$ ]]; then
+            echo "::warning::Could not read a numeric APP_VERSION_CODE from .env.github / .env.github_canary; canary channel state unknown"
+            exit 0
+          fi
+          if [ "$canary_code" -le "$stable_code" ]; then
+            echo "::warning::Canary channel is idle: .env.github_canary APP_VERSION_CODE $canary_code <= stable $stable_code. Bump it above the stable code to resume canary builds"
+          else
+            echo "Canary channel active: canary versionCode $canary_code > stable $stable_code"
+          fi
+
       - name: Check release assets for the version
         id: check
         env:
@@ -158,22 +179,43 @@ jobs:
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
+          # Secret hygiene: an externally enabled xtrace (ACTIONS_STEP_DEBUG) prints every
+          # expanded argument, so the keystore must never be a command argument either. Tracing is
+          # turned off first and the payload travels through a heredoc into a 0600 temp file.
+          set +x
           set -euo pipefail
-          printf '%s' "$KS_B64" | base64 -d > android/app/release.keystore
-          ls -l android/app/release.keystore
+          umask 077
+          tmp="$(mktemp)"
+          trap 'rm -f "$tmp"' EXIT
+          cat <<EOF > "$tmp"
+          $KS_B64
+          EOF
+          base64 -d "$tmp" > android/app/release.keystore
+          echo "Wrote android/app/release.keystore ($(wc -c < android/app/release.keystore) bytes)"
 
       - name: Write android/key.properties (gitignored; storeFile = android/app/release.keystore)
         env:
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
+          # See the keystore step: no secret may appear as a command argument either. `set +x`
+          # keeps an externally enabled xtrace from printing the expanded values; the heredoc
+          # writes them to a 0600 file without ever exposing them on a command line.
+          set +x
           set -euo pipefail
+          umask 077
           if [ -z "$KEY_ALIAS" ]; then
             echo "::error::ANDROID_KEY_ALIAS secret must be set in GitHub repo settings."
             exit 1
           fi
-          printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$KS_PASS" "$KEY_ALIAS" "$KS_PASS" > android/key.properties
-          echo "Configured key.properties; storeFile path relative to android/app."
+          cat > android/key.properties <<EOF
+          storeFile=release.keystore
+          storePassword=$KS_PASS
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KS_PASS
+          EOF
+          chmod 600 android/key.properties
+          echo "Configured key.properties (storeFile relative to android/app/; $(wc -l < android/key.properties) lines)"
 
       - name: Build signed github-flavor APK (android/app -> assembleGithubRelease, arm64-v8a)
         env:

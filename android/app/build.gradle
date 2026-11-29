@@ -11,6 +11,7 @@ apply plugin: "com.facebook.react"
 project.ext.envConfigFiles = [
     dev: ".env.dev",
     github: ".env.github",
+    githubCanary: ".env.github_canary",
 ]
 
 apply from: project(':react-native-config').projectDir.getPath() + "/dotenv.gradle"
@@ -97,7 +98,8 @@ if (releaseBuildRequested && !keystorePropertiesFile.exists()) {
 // (avoid calling versionCode/versionName with an inline expression per flavor).
 def dotenvVersionCode = (project.env.get("APP_VERSION_CODE") ?: "4").toInteger()
 def dotenvVersionName = project.env.get("APP_VERSION") ?: "1.0.3"
-// Rule 32: launcher label = APP_NAME + per-flavor APP_LABEL_SUFFIX (dev "_dev", github empty).
+// Rule 32: launcher label = APP_NAME + per-flavor APP_LABEL_SUFFIX (dev "_dev", github empty,
+// githubCanary "_canary").
 // Appends only to the manifest app_name resValue; in-app brand/prompt/git author keep APP_NAME.
 def dotenvAppLabel = (project.env.get("APP_NAME") ?: "CafebeeAI") + (project.env.get("APP_LABEL_SUFFIX") ?: "")
 
@@ -191,6 +193,18 @@ android {
             ndk { abiFilters "arm64-v8a" }
             // dotenv source of truth
             applicationId project.env.get("APP_ID") ?: "io.github.luo3house.cafebeeai"
+            versionCode dotenvVersionCode
+            versionName dotenvVersionName
+            resValue "string", "app_name", dotenvAppLabel
+        }
+        githubCanary {
+            dimension "version"
+            // Default not set (dev isDefault) - `npm run android` must stay devDebug.
+            ndk { abiFilters "arm64-v8a" }
+            // dotenv source of truth (.env.github_canary); ENVFILE must be passed because the
+            // task name contains "github", so the bare-gradlew flavor sniff would pick the
+            // stable ".env.github" file instead.
+            applicationId project.env.get("APP_ID") ?: "io.github.luo3house.cafebeeai.canary"
             versionCode dotenvVersionCode
             versionName dotenvVersionName
             resValue "string", "app_name", dotenvAppLabel
