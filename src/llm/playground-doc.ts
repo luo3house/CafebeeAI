@@ -101,6 +101,12 @@ const VCONSOLE_LOADER = `
 })()
 `
 
+/**
+ * The page script. TWO HARD RULES for anything added inside this template literal:
+ * 1. no backtick characters, not even inside comments - a single one closes the template and becomes a parse error
+ *    (`',' expected`) far from the real cause; quote identifiers with 'single quotes' instead;
+ * 2. no `${` other than the two interpolations below.
+ */
 const PAGE_SCRIPT = `
 (function () {
   "use strict";
@@ -127,7 +133,7 @@ const PAGE_SCRIPT = `
   function join(dir, name) { return dir === "/" ? "/" + name : dir + "/" + name; }
 
   /**
-   * Facts first, guesses never. `crossOriginIsolated` alone cannot tell "the headers never arrived" apart from
+   * Facts first, guesses never. crossOriginIsolated alone cannot tell "the headers never arrived" apart from
    * "this WebView refuses to isolate", and those have opposite fixes - so a same-origin self-fetch reads the
    * document's own response headers back (COOP/COEP are not in the forbidden response-header list).
    */
@@ -158,7 +164,7 @@ const PAGE_SCRIPT = `
   }
 
   async function boot() {
-    // vConsole is injected asynchronously and wraps `console` when it installs; without a beat the diagnostics
+    // vConsole is injected asynchronously and wraps console when it installs; without a beat the diagnostics
     // below would only exist in the on-page pane and never reach its Log panel.
     await new Promise(function (resolve) { setTimeout(resolve, 500); });
     line("--- sandbox diagnostics ---");
