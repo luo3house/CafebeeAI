@@ -65,6 +65,42 @@ button:disabled{opacity:.5}
 #toolbar{display:flex;flex-wrap:wrap;gap:8px;padding:0 8px 8px;background:#1b1e24}
 `
 
+/**
+ * vConsole (Debug page only) - a floating inspector for this page: Log panel (page narration + container output),
+ * Network panel (the esm.sh import, npm registry calls, the vite dev server), and a System panel whose UA line is
+ * the fastest answer to "which Chrome does this WebView claim to be" (the cross-origin-isolation question hinges
+ * on whether the COEP version sent by the loopback server is even understood).
+ *
+ * Loaded asynchronously and failure-tolerant on purpose: the page's own log pane is the diagnostic of record, so
+ * vConsole is an inspector on top of it, never a prerequisite. A blocking <script src> would stall the whole page
+ * behind one CDN round-trip - and an allow-listed CDN can still be unreachable.
+ * Pinned version: a debug tool that silently changes behaviour between sessions is worse than one that is stale.
+ */
+const VCONSOLE_VERSION = "3.15.1"
+
+const VCONSOLE_LOADER = `
+(function () {
+  var src = "https://cdn.jsdelivr.net/npm/vconsole@${VCONSOLE_VERSION}/dist/vconsole.min.js";
+  var script = document.createElement("script");
+  script.src = src;
+  script.async = true;
+  script.onload = function () {
+    try {
+      if (typeof window.VConsole === "function") {
+        window.__vconsole = new window.VConsole({ theme: "dark" });
+        console.log("vConsole ready - System panel shows the webview UA, Network shows fetches");
+      }
+    } catch (e) {
+      console.log("vConsole init failed: " + (e && e.message ? e.message : String(e)));
+    }
+  };
+  script.onerror = function () {
+    console.log("vConsole could not be loaded from " + src + " (the page keeps working without it)");
+  };
+  document.head.appendChild(script);
+})()
+`
+
 const PAGE_SCRIPT = `
 (function () {
   "use strict";
@@ -85,7 +121,8 @@ const PAGE_SCRIPT = `
     log.appendChild(document.createTextNode(text));
     if (atBottom) log.scrollTop = log.scrollHeight;
   }
-  function line(text) { append(text + "\\n"); }
+  // Mirror to the console so vConsole's Log panel carries the same narration as the on-page pane.
+  function line(text) { append(text + "\\n"); try { console.log(text); } catch (e) {} }
 
   function join(dir, name) { return dir === "/" ? "/" + name : dir + "/" + name; }
 
@@ -202,6 +239,7 @@ export function buildPlaygroundDoc(): string {
     "<button id=\"dev\">npm run dev</button>" +
     "<button id=\"clear\">Clear</button>" +
     "</div>" +
+    `<script>${VCONSOLE_LOADER}</script>` +
     `<script>${PAGE_SCRIPT}</script>` +
     "</body></html>"
   )
