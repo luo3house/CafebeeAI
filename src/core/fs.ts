@@ -70,8 +70,37 @@ export async function readText(path: string): Promise<string> {
   return fsNative.readFile(path, "utf8")
 }
 
+/** Raw bytes (binary-safe). `ascii` is blob-util's byte-preserving encoding - it returns one number per byte. */
+export async function readBytes(path: string): Promise<number[]> {
+  return fsNative.readFile(path, "ascii")
+}
+
 export async function writeText(path: string, data: string): Promise<void> {
   await fsNative.writeFile(path, data, "utf8")
+}
+
+/**
+ * Byte-level write / append, used by the build sandbox's chunked transfer (rule 40).
+ *
+ * Appends share the SAME per-path serial queue as the atomic writers: an append racing an
+ * `atomicWriteText` would otherwise leave a half-assembled file behind (blob-util's `mv` deletes the
+ * destination first, so an interleaved append lands in a file that is about to be replaced).
+ */
+export async function writeBytes(path: string, bytes: number[]): Promise<void> {
+  return enqueueWrite(path, async () => {
+    const parent = path.slice(0, path.lastIndexOf("/"))
+    if (parent) await ensureDir(parent)
+    await fsNative.writeFile(path, bytes, "ascii")
+  })
+}
+
+export async function appendBytes(path: string, bytes: number[]): Promise<void> {
+  if (bytes.length === 0) return
+  return enqueueWrite(path, async () => {
+    const parent = path.slice(0, path.lastIndexOf("/"))
+    if (parent) await ensureDir(parent)
+    await fsNative.appendFile(path, bytes, "ascii")
+  })
 }
 
 /**

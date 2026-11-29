@@ -14,6 +14,7 @@ import { DialogButton } from "../components/dialog-button"
 import { dialogCompact } from "../components/dialog-compact"
 import { dialogLiftStyle, useKeyboardLift } from "../use-keyboard-lift"
 import { EvalHost } from "./eval-host"
+import { BuildHost } from "./build-host"
 
 export function GlobalHosts() {
   const toast = useSnapshot(toastState)
@@ -48,6 +49,7 @@ export function GlobalHosts() {
         </AppDialog.Actions>
       </AppDialog>
       <EvalHost />
+      <BuildHost />
     </>
   )
 }

@@ -23,12 +23,15 @@ export const settings = proxy<{
   autoApproveWrites: boolean
   fontScale: number
   completionNotifications: boolean
+  /** Experimental (rule 40): enables the build sandbox + the `build_project` tool. Off = the tool is not offered to the model at all. */
+  projectBuilds: boolean
 }>({
   themeMode: "newsprint",
   reasoningMode: "min",
   autoApproveWrites: false,
   fontScale: 1,
   completionNotifications: false,
+  projectBuilds: false,
 })
 
 /** Hydrated flag: setters never write the disk file before the first load finished (a write racing hydration could clobber it). */
@@ -42,6 +45,7 @@ export function appSettingsSnapshot(): AppSettingsSpec {
     font_scale: settings.fontScale,
     auto_approve_writes: settings.autoApproveWrites,
     completion_notifications: settings.completionNotifications,
+    project_builds: settings.projectBuilds,
   }
 }
 
@@ -63,6 +67,7 @@ export async function hydrateAppSettings(): Promise<void> {
     if (spec.font_scale !== undefined) settings.fontScale = spec.font_scale
     if (spec.auto_approve_writes !== undefined) settings.autoApproveWrites = spec.auto_approve_writes
     if (spec.completion_notifications !== undefined) settings.completionNotifications = spec.completion_notifications
+    if (spec.project_builds !== undefined) settings.projectBuilds = spec.project_builds
   }
   hydrated = true
 }
@@ -73,6 +78,8 @@ export async function hydrateAppSettings(): Promise<void> {
  * schema gating already happened in the transfer module. `completion_notifications` is NEVER applied here:
  * enabling it requires the interactive opt-in (confirm dialog + POST_NOTIFICATIONS ask, settings.screen),
  * so a backup value (either state) is ignored and the local toggle keeps its own state.
+ * `project_builds` is skipped for the same reason (rule 40): turning it on is the user's explicit acceptance of
+ * a sandbox that runs arbitrary npm code and reaches the network, so it must be flipped locally.
  */
 export function applyImportedAppSettings(spec: AppSettingsSpec): void {
   if (spec.theme_mode !== undefined) setThemeMode(spec.theme_mode)
@@ -103,5 +110,10 @@ export function setFontScale(scale: number) {
 
 export function setCompletionNotifications(enabled: boolean) {
   settings.completionNotifications = enabled
+  persistSettings()
+}
+
+export function setProjectBuilds(enabled: boolean) {
+  settings.projectBuilds = enabled
   persistSettings()
 }
