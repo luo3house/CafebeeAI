@@ -9,8 +9,11 @@ export interface TextEditorParams {
   label: string
   initialText?: string
   /**
-   * Read-only view: the header save button disappears, the TextInput is non-editable (text stays selectable),
-   * and onSave is never called - omit it. Used by the built-in Ask / Code prompt rows (rule 35).
+   * LOCKED read-only view: the page opens in read mode and the Read/Edit toggle is disabled (it stays visible,
+   * permanently reading "Read"), the save button never appears and onSave is never called - omit it. Used by
+   * the built-in Ask / Code prompt rows (rule 35) and the YAML export preview (rule 38).
+   * Omit it for a normal edit session: the page then opens in edit mode and the user can flip between
+   * read (selectable, no save button) and edit (the monospace input) at any time.
    */
   readOnly?: boolean
   /**

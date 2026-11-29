@@ -8,10 +8,12 @@
  * (file-edit-outline) and an inline [Edit] button next to [Open with...]. Edit opens the shared TextEditor
  * page (uncontrolled input, validate defaults to pass, save = atomicWriteText back to the same path + a
  * light "Saved" snackbar); this page re-reads the file on focus return.
- * The extension is only a LAYOUT hint here; the one content decision is the md/txt branch, which reads the
- * file anyway and refuses to render it as text when the decoded content is binary (core/file-sniff.ts),
- * degrading to the `binary` notice instead of painting mojibake. Code-like files are left alone - their
- * layout already promises nothing about the content.
+ * The extension is only a LAYOUT hint here; the content decides in the two places it is read anyway:
+ * the md/txt branch refuses to render binary content as text, and the `probe` branch (a name that
+ * classifies as nothing - `.watchmanconfig`, `Makefile`, `LICENSE`, extension-less scripts) reads the
+ * file and picks between the code-like layout and the binary notice. A KNOWN binary extension
+ * (media / office / archive, from the derived MIME table) is never read at all. Code-like files with a
+ * recognised text extension are left alone - their layout already promises nothing about the content.
  * Two separate caps, both statOf'd at page entry (the editor is a lightweight tool, opening is the gate -
  * pasting beyond the cap mid-edit is the user's own risk, nothing is re-checked at save):
  * preview cap 5 MB (md/txt/images) vs edit cap 512 KB (md/txt also gate the menu's Edit item -
@@ -30,7 +32,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { FlashList } from "@shopify/flash-list"
 import type { RootStackParamList } from "../../../app/app.ui.navigator"
 import { atomicWriteText, readText, statOf } from "../../../core/fs"
-import { extname, isTextExtension } from "../../../core/paths"
+import { extname, isLikelyBinaryExtension, isTextExtension } from "../../../core/paths"
 import { detectContentKind } from "../../../core/file-sniff"
 import { openFileExternally } from "../../../core/import-export"
 import { MarkdownBlock, splitMarkdownBlocks } from "../../components/markdown"
@@ -44,7 +46,11 @@ const EDIT_MAX_BYTES = 512 * 1024
 const TEXT_PREVIEW_EXTENSIONS = new Set([".md", ".markdown", ".txt"])
 const IMAGE_PREVIEW_EXTENSIONS = new Set([".jpg", ".jpeg", ".png"])
 
-type PreviewKind = "text" | "code" | "image" | null
+/**
+ * Layout hint from the NAME. `"probe"` = the name tells us nothing (no extension at all, or an
+ * extension nobody listed), so the CONTENT has to decide - the same rule the file tools follow.
+ */
+type PreviewKind = "text" | "code" | "image" | "probe" | null
 
 type Phase =
   | { kind: "loading" }
@@ -63,7 +69,18 @@ export function FilePreviewScreen({ navigation, route }: Props) {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
   const ext = extname(name)
-  const previewKind: PreviewKind = TEXT_PREVIEW_EXTENSIONS.has(ext) ? "text" : IMAGE_PREVIEW_EXTENSIONS.has(ext) ? "image" : isTextExtension(name) ? "code" : null
+  // A known-binary extension never earns a read (media/office/archives stall 5 MB for nothing); anything
+  // else the name cannot classify is handed to the content probe - `.watchmanconfig`, `Makefile`, `LICENSE`
+  // and extension-less scripts would otherwise be readable by the tools but not editable here.
+  const previewKind: PreviewKind = TEXT_PREVIEW_EXTENSIONS.has(ext)
+    ? "text"
+    : IMAGE_PREVIEW_EXTENSIONS.has(ext)
+      ? "image"
+      : isTextExtension(name)
+        ? "code"
+        : isLikelyBinaryExtension(name)
+          ? null
+          : "probe"
   const [phase, setPhase] = useState<Phase>(() => (previewKind ? { kind: "loading" } : { kind: "unsupported" }))
   const [sizeBytes, setSizeBytes] = useState<number | null>(null)
   const [wrap, setWrap] = useState(false)
@@ -120,6 +137,29 @@ export function FilePreviewScreen({ navigation, route }: Props) {
         setPhase({ kind: "image" })
         return
       }
+      if (previewKind === "probe") {
+        // Unnamed by the extension: the content decides, exactly like read_file/edit_file. A text file
+        // degrades to the code-like layout (editable); binary gets the honest notice instead of a guess.
+        let probe: string
+        try {
+          probe = await readText(path)
+        } catch {
+          if (alive) setPhase({ kind: "read-error" })
+          return
+        }
+        if (!alive) return
+        if (detectContentKind(probe) !== "text") {
+          setPhase({ kind: "binary" })
+          return
+        }
+        if (size !== null && size > EDIT_MAX_BYTES) {
+          // It IS text, but past the edit cap there is nothing this page can offer beyond Open with...
+          setPhase({ kind: "too-large", cap: "edit" })
+          return
+        }
+        setPhase({ kind: "code-edit" })
+        return
+      }
       try {
         const text = await readText(path)
         if (!alive) return
@@ -166,7 +206,12 @@ export function FilePreviewScreen({ navigation, route }: Props) {
     }
   }, [navigation, name, path])
 
-  const canEdit = (previewKind === "code" || previewKind === "text") && sizeBytes !== null && sizeBytes <= EDIT_MAX_BYTES
+  // "probe" resolves to the code-like layout whenever its content turns out to be text, so it must be
+  // editable in the menu exactly like an explicitly code-like extension.
+  const canEdit =
+    (previewKind === "code" || previewKind === "probe" || previewKind === "text") &&
+    sizeBytes !== null &&
+    sizeBytes <= EDIT_MAX_BYTES
 
   const renderItem = useCallback(
     ({ item }: { item: string }) => (
