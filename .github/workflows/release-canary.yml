@@ -1,14 +1,14 @@
 name: Release Canary APK
 
 # Rule 32 (canary channel): the stable channel freezes a version once released; this second
-# channel rebuilds a prerelease from the latest main commit on every push. Both channels share
-# the same source tree and are fully independent (separate workflow, separate tag namespace
+# channel rebuilds a prerelease from the latest feat_canary commit on every push. Both channels
+# share the same source tree and are fully independent (separate workflow, separate tag namespace
 # github-canary-*, separate applicationId, separate dotenv file).
 
 on:
   push:
     branches:
-      - main
+      - feat_canary
   workflow_dispatch:
 
 # Independent from the stable channel's group. Canary has no "frozen version" semantics, so a
@@ -32,12 +32,12 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
     runs-on: ubuntu-latest
     steps:
-      - name: Enforce main branch (workflow_dispatch only)
+      - name: Enforce feat_canary branch (workflow_dispatch only)
         if: github.event_name == 'workflow_dispatch'
         run: |
           set -euo pipefail
-          if [ "$GITHUB_REF_NAME" != "main" ]; then
-            echo "::error::Manual dispatch is only allowed from main (got '$GITHUB_REF_NAME')"
+          if [ "$GITHUB_REF_NAME" != "feat_canary" ]; then
+            echo "::error::Manual dispatch is only allowed from feat_canary (got '$GITHUB_REF_NAME')"
             exit 1
           fi
 
@@ -257,7 +257,7 @@ jobs:
           # `gh release create` refuses `--notes` together with `--generate-notes`, so the banner
           # is spliced in afterwards: banner first, auto-generated notes below it. The banner is a
           # single-line YAML scalar whose \n escapes printf '%b' turns into real newlines.
-          banner="$(printf '%b' "> **Canary build** - rebuilt from the latest \`main\` commit (versionCode ${VERSION_CODE}) on every push.\n>\n> Not a stable release: expect breakage, keep the stable channel installed alongside, and report what breaks.\n")"
+          banner="$(printf '%b' "> **Canary build** - rebuilt from the latest \`feat_canary\` commit (versionCode ${VERSION_CODE}) on every push.\n>\n> Not a stable release: expect breakage, keep the stable channel installed alongside, and report what breaks.\n")"
           generated="$(gh release view "$TAG" --json body -q .body || true)"
           if [ -n "$generated" ]; then
             body="$(printf '%s\n\n%s' "$banner" "$generated")"
