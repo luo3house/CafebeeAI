@@ -45,30 +45,7 @@ export interface PendingEvalConfirmation extends PendingBase {
   code: string
 }
 
-export interface PendingBuildUploadFile {
-  /** Path inside the container the model asked to bring back */
-  sandboxPath: string
-  /** Target path inside the Project */
-  projectPath: string
-  bytes: number
-  overwrite: boolean
-}
-
-/**
- * build_project, second phase (rule 40): the build itself needs no approval (read-only, nothing touches the
- * Project), but BRINGING ARTIFACTS IN does - the card lists what would land where, and Approve commits exactly
- * the staged snapshot. This is the same trust shape as write_file's frozen snapshot, applied to a file set.
- */
-export interface PendingBuildUpload extends PendingBase {
-  tool: "build_project"
-  /** The command that produced these artifacts (shown in the preview) */
-  script: string
-  files: PendingBuildUploadFile[]
-  /** Cache directory holding the staged bytes; discarded when the approval settles either way */
-  stagingDir: string
-}
-
-export type PendingToolConfirmation = PendingWriteConfirmation | PendingEvalConfirmation | PendingBuildUpload
+export type PendingToolConfirmation = PendingWriteConfirmation | PendingEvalConfirmation
 
 /** download_file transfer progress (toolCallId → bytes); total = 0 means the server sent no usable Content-Length */
 export interface DownloadProgress {
@@ -91,10 +68,7 @@ export const toolflow = proxy<ToolflowState>({
 })
 
 function requestConfirmation(
-  req:
-    | Omit<PendingWriteConfirmation, "id" | "createdAt">
-    | Omit<PendingEvalConfirmation, "id" | "createdAt">
-    | Omit<PendingBuildUpload, "id" | "createdAt">
+  req: Omit<PendingWriteConfirmation, "id" | "createdAt"> | Omit<PendingEvalConfirmation, "id" | "createdAt">
 ): Promise<boolean> {
   if (settings.autoApproveWrites) return Promise.resolve(true)
   return new Promise((resolve) => {
@@ -128,10 +102,7 @@ export function requestEvalConfirmation(req: Omit<PendingEvalConfirmation, "id" 
   return requestConfirmation(req)
 }
 
-/** The build's write-back phase: same bridge, the card renders [Reject][Approve] over the staged file list */
-export function requestBuildUploadConfirmation(req: Omit<PendingBuildUpload, "id" | "createdAt">): Promise<boolean> {
-  return requestConfirmation(req)
-}
+
 
 export function resolveWriteConfirmation(id: string, approved: boolean): void {
   const resolver = toolflow.resolvers[id]

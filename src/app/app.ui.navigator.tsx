@@ -36,7 +36,6 @@ import { ModelPickerScreen } from "../ui/screens/chat/model-picker.screen"
 import { SystemPromptsScreen } from "../ui/screens/settings/system-prompts.screen"
 import { SkillsScreen } from "../ui/screens/settings/skills.screen"
 import { DebugScreen } from "../ui/screens/debug/debug.screen"
-import { SandboxPlaygroundScreen } from "../ui/screens/debug/sandbox-playground.screen"
 import { GitControlScreen } from "../ui/screens/git/git-control.screen"
 import { GitRemoteScreen } from "../ui/screens/git/git-remote.screen"
 import { GitCloneScreen } from "../ui/screens/git/git-clone.screen"
@@ -81,7 +80,6 @@ export type RootStackParamList = {
   GitOptions: undefined
   GitTrustedHosts: undefined
   BatteryOptimization: undefined
-  SandboxPlayground: undefined
 }
 
 type ScreenNavigator = ReturnType<typeof createNativeStackNavigator<RootStackParamList>>
@@ -187,7 +185,6 @@ export function RootNavigator() {
         <Stack.Screen name="SystemPrompts" component={SystemPromptsScreen} options={{ title: "System Prompts" }} />
         <Stack.Screen name="Skills" component={SkillsScreen} options={{ title: "Skills" }} />
         <Stack.Screen name="Debug" component={DebugScreen} options={{ title: "Debug" }} />
-        <Stack.Screen name="SandboxPlayground" component={SandboxPlaygroundScreen} options={{ headerShown: false }} />
         <Stack.Screen name="GitControl" component={GitControlScreen} options={{ title: "Git" }} />
         <Stack.Screen name="GitRemote" component={GitRemoteScreen} options={{ title: "Remote" }} />
         <Stack.Screen name="GitClone" component={GitCloneScreen} options={{ title: "Git Clone" }} />

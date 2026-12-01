@@ -6,7 +6,7 @@ import { Platform, PermissionsAndroid, ScrollView, StyleSheet, View } from "reac
 import { List, Divider, RadioButton, Switch } from "react-native-paper"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useSnapshot } from "valtio"
-import { settings, setThemeMode, setReasoningMode, setAutoApproveWrites, setFontScale, setCompletionNotifications, setProjectBuilds, FONT_SCALE_PRESETS, type ThemeMode } from "../../../state/settings"
+import { settings, setThemeMode, setReasoningMode, setAutoApproveWrites, setFontScale, setCompletionNotifications, FONT_SCALE_PRESETS, type ThemeMode } from "../../../state/settings"
 
 import { ConfirmDialog } from "../../components/confirm-dialog"
 import { useYamlTransfer } from "../../components/yaml-transfer"
@@ -20,7 +20,6 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
   const insets = useSafeAreaInsets()
   const [confirmAuto, setConfirmAuto] = useState(false)
   const [confirmNotifications, setConfirmNotifications] = useState(false)
-  const [confirmBuilds, setConfirmBuilds] = useState(false)
 
   // Full-app transfer (rule 38): the one surface that imports/exports ALL five kinds in one stream.
   const backup = useYamlTransfer({
@@ -74,12 +73,6 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
     }
     setCompletionNotifications(false)
     cancelAllNotifications()
-  }
-
-  /** Rule 40: enabling accepts arbitrary sandboxed npm execution + network access, so it takes an explicit confirm. */
-  const toggleProjectBuilds = (next: boolean) => {
-    if (next) setConfirmBuilds(true)
-    else setProjectBuilds(false)
   }
 
   const fontPresets = [
@@ -242,34 +235,6 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
           confirmLabel="Continue"
           onConfirm={() => void enableNotifications()}
           onCancel={() => setConfirmNotifications(false)}
-        />
-      </List.Section>
-
-      <List.Section>
-        <List.Subheader>Experimental</List.Subheader>
-        <List.Item
-          style={styles.listItem}
-          title="Project builds (experimental)"
-          description="Let the AI run npm builds in a sandbox and bring the bundle back into the project"
-          left={(p) => <List.Icon {...p} icon="package-variant-closed" />}
-          onPress={() => toggleProjectBuilds(!snap.projectBuilds)}
-          right={() => (
-            <View style={styles.switchWrap}>
-              <Switch value={snap.projectBuilds} onValueChange={toggleProjectBuilds} />
-            </View>
-          )}
-        />
-        <ConfirmDialog
-          visible={confirmBuilds}
-          title="Enable the build sandbox?"
-          body="The AI will be able to run npm install and build scripts inside a WebContainer sandbox. Those scripts execute arbitrary JavaScript, and the sandbox can reach the network (package registries and CDNs). Artifacts only enter the project after you approve a file list. This runs in an experimental in-app browser runtime and needs a network connection to start."
-          confirmLabel="Enable"
-          danger
-          onConfirm={() => {
-            setProjectBuilds(true)
-            setConfirmBuilds(false)
-          }}
-          onCancel={() => setConfirmBuilds(false)}
         />
       </List.Section>
 

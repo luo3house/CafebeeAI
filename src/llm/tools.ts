@@ -29,18 +29,13 @@ import {
   requestWriteConfirmation,
   requestDownloadConfirmation,
   requestEvalConfirmation,
-  requestBuildUploadConfirmation,
   setDownloadProgress,
   clearDownloadProgress,
 } from "../state/toolflow"
 import { requestEval } from "../state/evalflow"
-import { requestBuild } from "../state/buildflow"
 import { requestForm } from "../state/formflow"
 import { EVAL_LIMITS } from "./eval-doc"
 import { FORM_LIMITS, formatBytes, hasFileInputTag, utf8ByteLength } from "./form-doc"
-import { BUILD_LIMITS } from "../core/build-limits"
-import { dropStaging, resolveArtifactTarget } from "../core/build-sandbox"
-import { settings } from "../state/settings"
 
 export const MAX_READ_BYTES = 64 * 1024
 /** Pre-read caps: the content gate runs AFTER decoding, so the ceiling bounds how much a doomed read can cost. */
@@ -694,183 +689,7 @@ export function buildTools(projectId: string): ToolDef[] {
         return requestEval(ctx.toolCallId, code, ctx.signal)
       },
     },
-
-    {
-      name: "build_project",
-      description:
-        "Build a project's browser output in a sandboxed Node environment (WebContainer) and bring the artifacts back into the Project. " +
-        "Use it to produce real bundle output (IIFE/UMD bundles, vite/rollup/webpack builds) instead of hand-writing a UMD wrapper or linking a CDN copy. " +
-        "The project's text files are mounted into the container (`.git`, `node_modules`, binaries and files over 2 MB are skipped, 20 MB budget); " +
-        "`npm install` runs automatically when package.json changed or node_modules is missing. " +
-        "The build itself needs no approval, but WRITING the artifacts back does: after the command succeeds the user is shown the file list and approves or rejects it, " +
-        "so nothing lands in the Project without confirmation (auto-approve applies). " +
-        "The container is warm for 10 idle minutes and is destroyed by stop, so a new session pays for `npm install` again. " +
-        "Limits: 8 KB script, 50 MB artifacts, 200 files, 32 KB log tail (earlier lines are dropped with a marker). " +
-        "Requires the experimental build sandbox toggle in Settings; a device without network or container support returns a hard error (there is no fallback engine).",
-      parameters: {
-        type: "object",
-        properties: {
-          script: {
-            type: "string",
-            description:
-              "Shell command to run in the container, e.g. `npm run build`. Defaults to `npm run build`. Runs through `jsh -c`, so pipes and && work.",
-          },
-          mount: {
-            type: "string",
-            description: "Project-relative subdirectory to mount (omit to mount the whole project). Use it when the project is large.",
-          },
-          uploads: {
-            type: "array",
-            description:
-              "Paths inside the container to bring back (a file or a directory, e.g. `dist/index.iife.js` or `dist`). " +
-              "Directories are expanded to their files. Each entry needs a matching `target_dir` entry.",
-            items: { type: "string" },
-          },
-          target_dir: {
-            type: "array",
-            description:
-              "Project-relative directory for each upload, positionally matched to `uploads` (e.g. `vendor` or `dist`). " +
-              "The artifact keeps its base name inside that directory.",
-            items: { type: "string" },
-          },
-          reinstall: {
-            type: "boolean",
-            description: "Force a fresh `npm install` even when the container already has node_modules.",
-          },
-        },
-        required: ["uploads", "target_dir"],
-      },
-      execute: async (args, ctx) => {
-        const script = asString(args.script).trim() || "npm run build"
-        const mount = asString(args.mount).trim()
-        const reinstall = args.reinstall === true
-        const rawUploads = Array.isArray(args.uploads) ? args.uploads : []
-        const rawTargets = Array.isArray(args.target_dir) ? args.target_dir : []
-        const uploads = rawUploads.map((v) => asString(v).trim()).filter(Boolean)
-        const targets = rawTargets.map((v) => asString(v).trim()).filter(Boolean)
-        if (uploads.length === 0) return { ok: false, error: "Missing required argument: uploads" }
-        if (uploads.length !== targets.length) {
-          return { ok: false, error: "uploads and target_dir must have the same number of entries (they are matched by position)" }
-        }
-        if (uploads.length > BUILD_LIMITS.uploadMaxFiles) {
-          return { ok: false, error: `Too many uploads (${uploads.length}, limit ${BUILD_LIMITS.uploadMaxFiles})` }
-        }
-        if (utf8ByteLength(script) > BUILD_LIMITS.maxScriptBytes) {
-          return { ok: false, error: `script_too_large: script exceeds ${BUILD_LIMITS.maxScriptBytes} bytes` }
-        }
-        if (!settings.projectBuilds) {
-          return { ok: false, error: "The build sandbox is disabled. Enable \"Project builds (experimental)\" in Settings first." }
-        }
-        // Resolve every target BEFORE building: a bad target path must not cost an install + a full build.
-        const planned: { sandboxPath: string; projectPath: string; abs: string }[] = []
-        for (let i = 0; i < uploads.length; i++) {
-          const dir = targets[i].replace(/\/+$/, "")
-          const name = uploads[i].replace(/\/+$/, "").split("/").pop() ?? ""
-          if (!name) return { ok: false, error: `Invalid upload path: ${uploads[i]}` }
-          const projectPath = dir ? `${dir}/${name}` : name
-          try {
-            planned.push({ sandboxPath: uploads[i], projectPath, abs: resolveArtifactTarget(projectId, projectPath) })
-          } catch (err: any) {
-            return { ok: false, error: String(err?.message ?? err) }
-          }
-        }
-
-        const outcome = await requestBuild(ctx.toolCallId, { projectId, script, reinstall, uploads, mount }, ctx.signal)
-        if (!outcome.ok) {
-          return {
-            ok: false,
-            stage: outcome.stage ?? null,
-            exitCode: outcome.exitCode ?? null,
-            error: outcome.error ?? "The build failed",
-            logs: outcome.logs ?? "",
-          }
-        }
-        const staged = outcome.files ?? []
-        if (staged.length === 0) {
-          return {
-            ok: false,
-            stage: "upload",
-            error: `The build succeeded but produced no files at the requested paths: ${uploads.join(", ")}`,
-            logs: outcome.logs ?? "",
-          }
-        }
-        // Map staged artifacts back to their requested target: a directory upload expands to several files, each
-        // keeping its path RELATIVE to the uploaded directory (so `dist` -> `public` preserves sub-structure).
-        const writes: { sandboxPath: string; projectPath: string; staged: string; bytes: number; overwrite: boolean }[] = []
-        for (const file of staged) {
-          const plannedMatch = planned.find((p) => {
-            const base = p.sandboxPath.replace(/\/+$/, "")
-            return file.sandboxPath === base || file.sandboxPath.startsWith(`${base}/`)
-          })
-          if (!plannedMatch) {
-            return { ok: false, stage: "upload", error: `Unexpected artifact path: ${file.sandboxPath}`, logs: outcome.logs ?? "" }
-          }
-          const base = plannedMatch.sandboxPath.replace(/\/+$/, "")
-          const relative = file.sandboxPath === base ? (base.split("/").pop() ?? "") : file.sandboxPath.slice(base.length + 1)
-          const dir = plannedMatch.projectPath.replace(/\/+$/, "")
-          const projectPath = dir ? `${dir}/${relative}` : relative
-          let abs: string
-          try {
-            abs = resolveArtifactTarget(projectId, projectPath)
-          } catch (err: any) {
-            return { ok: false, stage: "upload", error: String(err?.message ?? err), logs: outcome.logs ?? "" }
-          }
-          if (writes.some((w) => w.projectPath === projectPath)) {
-            return { ok: false, stage: "upload", error: `Two artifacts map to the same target: ${projectPath}`, logs: outcome.logs ?? "" }
-          }
-          writes.push({
-            sandboxPath: file.sandboxPath,
-            projectPath,
-            staged: file.staged,
-            bytes: file.bytes,
-            overwrite: await exists(abs),
-          })
-        }
-        if (writes.length > BUILD_LIMITS.uploadMaxFiles) {
-          return { ok: false, stage: "upload", error: `Too many artifacts (${writes.length}, limit ${BUILD_LIMITS.uploadMaxFiles})` }
-        }
-
-        const approved = await requestBuildUploadConfirmation({
-          tool: "build_project",
-          toolCallId: ctx.toolCallId,
-          projectId,
-          convId: ctx.convId,
-          script,
-          stagingDir: outcome.stagingDir ?? "",
-          files: writes.map((w) => ({
-            sandboxPath: w.sandboxPath,
-            projectPath: w.projectPath,
-            bytes: w.bytes,
-            overwrite: w.overwrite,
-          })),
-        })
-        if (!approved) {
-          await dropStaging(outcome.stagingDir ?? "")
-          return { ok: false, rejected: true, error: "The user rejected this write request" }
-        }
-        const written: { path: string; bytes: number }[] = []
-        try {
-          for (const w of writes) {
-            await moveInto(w.staged, resolveArtifactTarget(projectId, w.projectPath))
-            written.push({ path: w.projectPath, bytes: w.bytes })
-          }
-        } catch (err: any) {
-          await dropStaging(outcome.stagingDir ?? "")
-          return { ok: false, stage: "upload", error: `Could not write the artifacts: ${err?.message ?? String(err)}` }
-        }
-        await dropStaging(outcome.stagingDir ?? "")
-        return {
-          ok: true,
-          exitCode: outcome.exitCode ?? 0,
-          files: written,
-          logs: outcome.logs ?? "",
-        }
-      },
-    },
   ]
 
-  // Rule 40: the build sandbox is experimental and off by default. When off, the tool is not merely refused at
-  // call time - it is absent from the model's tool list entirely (the model should not plan around a capability
-  // the device does not offer).
-  return settings.projectBuilds ? tools : tools.filter((t) => t.name !== "build_project")
+  return tools
 }

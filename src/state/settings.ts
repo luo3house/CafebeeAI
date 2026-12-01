@@ -23,15 +23,12 @@ export const settings = proxy<{
   autoApproveWrites: boolean
   fontScale: number
   completionNotifications: boolean
-  /** Experimental (rule 40): enables the build sandbox + the `build_project` tool. Off = the tool is not offered to the model at all. */
-  projectBuilds: boolean
 }>({
   themeMode: "newsprint",
   reasoningMode: "min",
   autoApproveWrites: false,
   fontScale: 1,
   completionNotifications: false,
-  projectBuilds: false,
 })
 
 /** Hydrated flag: setters never write the disk file before the first load finished (a write racing hydration could clobber it). */
@@ -45,7 +42,6 @@ export function appSettingsSnapshot(): AppSettingsSpec {
     font_scale: settings.fontScale,
     auto_approve_writes: settings.autoApproveWrites,
     completion_notifications: settings.completionNotifications,
-    project_builds: settings.projectBuilds,
   }
 }
 
@@ -67,7 +63,6 @@ export async function hydrateAppSettings(): Promise<void> {
     if (spec.font_scale !== undefined) settings.fontScale = spec.font_scale
     if (spec.auto_approve_writes !== undefined) settings.autoApproveWrites = spec.auto_approve_writes
     if (spec.completion_notifications !== undefined) settings.completionNotifications = spec.completion_notifications
-    if (spec.project_builds !== undefined) settings.projectBuilds = spec.project_builds
   }
   hydrated = true
 }
@@ -110,10 +105,5 @@ export function setFontScale(scale: number) {
 
 export function setCompletionNotifications(enabled: boolean) {
   settings.completionNotifications = enabled
-  persistSettings()
-}
-
-export function setProjectBuilds(enabled: boolean) {
-  settings.projectBuilds = enabled
   persistSettings()
 }

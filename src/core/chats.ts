@@ -24,7 +24,6 @@ export type ToolCallKind =
   | "edit_file"
   | "download_file"
   | "run_javascript"
-  | "build_project"
 export type MessagePartToolCall = {
   type: "tool_call"
   id: string

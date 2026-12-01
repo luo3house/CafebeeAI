@@ -36,7 +36,6 @@
     "react-native-paper": "^5.15.4",
     "react-native-app-notify": "file:./packages/react-native-app-notify",
     "react-native-pocket-git": "file:./packages/react-native-pocket-git",
-    "react-native-sandbox-srv": "file:./packages/react-native-sandbox-srv",
     "react-native-reanimated": "4.5.1",
     "react-native-safe-area-context": "^5.8.0",
     "react-native-screens": "^4.25.2",

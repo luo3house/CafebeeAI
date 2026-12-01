@@ -34,7 +34,7 @@ import { useSnapshot } from "valtio"
 import { fs } from "../../app/app.ui.theme"
 import type { MessagePartToolCall } from "../../core/chats"
 import { formflow, rejectForm } from "../../state/formflow"
-import { toolflow, resolveWriteConfirmation, type WriteToolName, type PendingWriteConfirmation, type PendingBuildUpload } from "../../state/toolflow"
+import { toolflow, resolveWriteConfirmation, type WriteToolName, type PendingWriteConfirmation } from "../../state/toolflow"
 import { showNotice } from "../../state/notice"
 import { formatBytes, utf8ByteLength } from "../../llm/form-doc"
 import { AppDialog } from "./app-dialog"
@@ -59,7 +59,6 @@ export const NAME_LABEL: Record<MessagePartToolCall["name"], string> = {
   download_file: "Download file",
   show_form: "Show form",
   run_javascript: "Run JavaScript",
-  build_project: "Build project",
 }
 
 const STATUS_META: Record<NonNullable<MessagePartToolCall["status"]>, { icon: string; label: string }> = {
@@ -113,8 +112,6 @@ export function ToolCard({
   if (part.name === "show_form") return <FormToolCard part={part} interactive={interactive} />
 
   if (part.name === "run_javascript") return <RunJsToolCard part={part} interactive={interactive} />
-
-  if (part.name === "build_project") return <BuildToolCard part={part} interactive={interactive} />
 
   if (part.name === "download_file") {
     return <DownloadToolCard part={part} interactive={interactive} debugPending={debugDownloadPending} debugProgress={debugDownloadProgress} />
@@ -646,123 +643,6 @@ function RunJsToolCard({ part, interactive }: { part: MessagePartToolCall; inter
     <View style={[styles.container, { backgroundColor: theme.colors.surfaceVariant }]}>
       <AppPressable onPress={() => openDetail(statusText)}>{titleRow(statusMeta.icon, statusText, statusColor)}</AppPressable>
       {detailRows}
-      {part.result ? (
-        <Text style={[cardFonts(theme).line, { color: theme.colors.onSurfaceVariant }]} numberOfLines={1}>
-          Result: {stripParenthetical(part.result)}
-        </Text>
-      ) : null}
-      {part.error ? (
-        <Text style={[cardFonts(theme).line, { color: theme.colors.error }]} numberOfLines={1}>
-          Error: {part.error}
-        </Text>
-      ) : null}
-    </View>
-  )
-}
-
-/**
- * build_project hub card: the build phase is read-only (Running/Done carry the stage line and the artifact
- * count), and only the WRITE-BACK needs a human: the pending state lists the staged files with their sizes and
- * overwrite warnings, [Reject][Approve] commits exactly that snapshot, and the title tap opens ToolDetail with
- * the same note (unified behavior - no preview dialog for a file set).
- */
-function BuildToolCard({ part, interactive }: { part: MessagePartToolCall; interactive: boolean }) {
-  const theme = useTheme()
-  const navigation = useNavigation<any>()
-  const flowSnap = useSnapshot(toolflow)
-  const pending = flowSnap.pending.find((p): p is PendingBuildUpload => p.toolCallId === part.id && p.tool === "build_project")
-
-  const scriptArg = typeof part.args.script === "string" && part.args.script.trim() ? part.args.script.trim() : "npm run build"
-  const live = part.status === "running" ? flowSnap.progress[part.id] : undefined
-  const approvalNote = pending
-    ? `${pending.files.length} file${pending.files.length === 1 ? "" : "s"} would be written into the Project after approval` +
-      (pending.files.some((f) => f.overwrite) ? ", overwriting existing files." : ".")
-    : undefined
-  const openDetail = (indicator: string) => navigation.navigate("ToolDetail", { part, indicator, approvalNote })
-
-  const titleRow = (statusIcon: string, statusLabel: string, statusColor: string) => (
-    <View style={styles.titleRow}>
-      <View style={styles.metaRow}>
-        <Icon source="package-variant-closed" size={14} color={theme.colors.onSurfaceVariant} />
-        <Text style={[cardFonts(theme).name, { color: theme.colors.onSurfaceVariant }]} numberOfLines={1}>
-          {NAME_LABEL.build_project}
-        </Text>
-      </View>
-      <View style={styles.metaRow}>
-        <Icon source={statusIcon} size={14} color={statusColor} />
-        <Text style={[cardFonts(theme).status, { color: statusColor }]}>{statusLabel}</Text>
-      </View>
-    </View>
-  )
-
-  const scriptRow = (
-    <Text style={[cardFonts(theme).line, { color: theme.colors.onSurfaceVariant }]} numberOfLines={1}>
-      Command: {scriptArg}
-    </Text>
-  )
-
-  if (pending && interactive) {
-    return (
-      <View style={[styles.container, { backgroundColor: theme.colors.surfaceVariant }]}>
-        <AppPressable onPress={() => openDetail(AWAITING_META.label)}>
-          {titleRow(AWAITING_META.icon, AWAITING_META.label, theme.colors.onSurfaceVariant)}
-          {scriptRow}
-          <Text style={[cardFonts(theme).line, { color: theme.colors.onSurfaceVariant }]} numberOfLines={1}>
-            Files: {pending.files.map((f) => `${f.projectPath} (${formatBytes(f.bytes)})`).join(", ")}
-          </Text>
-          {pending.files.some((f) => f.overwrite) ? (
-            <Text style={[cardFonts(theme).line, { color: theme.colors.error }]} numberOfLines={1}>
-              Existing files will be overwritten.
-            </Text>
-          ) : null}
-        </AppPressable>
-        <View style={styles.btnRow}>
-          <TagButton
-            label="Reject"
-            tone="danger"
-            onPress={() => {
-              const p = pending
-              if (!p) return
-              resolveWriteConfirmation(p.id, false)
-            }}
-          />
-          <TagButton
-            label="Approve"
-            onPress={() => {
-              const p = pending
-              if (!p) return
-              resolveWriteConfirmation(p.id, true)
-            }}
-          />
-        </View>
-      </View>
-    )
-  }
-
-  if (pending) {
-    return (
-      <View style={[styles.container, { backgroundColor: theme.colors.surfaceVariant }]}>
-        <AppPressable onPress={() => openDetail(AWAITING_META.label)}>
-          {titleRow(AWAITING_META.icon, AWAITING_META.label, theme.colors.onSurfaceVariant)}
-          {scriptRow}
-        </AppPressable>
-      </View>
-    )
-  }
-
-  const statusColor = part.status === "error" || part.status === "rejected" ? theme.colors.error : theme.colors.onSurfaceVariant
-  const statusMeta = part.status ? STATUS_META[part.status] : STATUS_META.running
-  const statusText = isCancelledError(part) ? "Cancelled" : statusMeta.label
-
-  return (
-    <View style={[styles.container, { backgroundColor: theme.colors.surfaceVariant }]}>
-      <AppPressable onPress={() => openDetail(statusText)}>{titleRow(statusMeta.icon, statusText, statusColor)}</AppPressable>
-      {scriptRow}
-      {live !== undefined && part.status === "running" ? (
-        <Text style={[cardFonts(theme).line, { color: theme.colors.onSurfaceVariant }]} numberOfLines={1}>
-          Received: {formatBytes(live.received)}
-        </Text>
-      ) : null}
       {part.result ? (
         <Text style={[cardFonts(theme).line, { color: theme.colors.onSurfaceVariant }]} numberOfLines={1}>
           Result: {stripParenthetical(part.result)}
