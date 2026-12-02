@@ -73,8 +73,6 @@ export async function hydrateAppSettings(): Promise<void> {
  * schema gating already happened in the transfer module. `completion_notifications` is NEVER applied here:
  * enabling it requires the interactive opt-in (confirm dialog + POST_NOTIFICATIONS ask, settings.screen),
  * so a backup value (either state) is ignored and the local toggle keeps its own state.
- * `project_builds` is skipped for the same reason (rule 40): turning it on is the user's explicit acceptance of
- * a sandbox that runs arbitrary npm code and reaches the network, so it must be flipped locally.
  */
 export function applyImportedAppSettings(spec: AppSettingsSpec): void {
   if (spec.theme_mode !== undefined) setThemeMode(spec.theme_mode)
