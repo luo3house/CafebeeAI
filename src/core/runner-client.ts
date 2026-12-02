@@ -49,10 +49,15 @@ function joinUrl(baseUrl: string, path: string): string {
  * https -> the CA's DER bytes (base64), or a hard failure if no CA exists yet. There is deliberately no system-store
  * fallback: a runner certificate is signed by our own CA, so "unpinned https" is not a usable state.
  *
- * http  -> `undefined`: no pinning, and nothing to pin.
+ * http  -> `caDer` undefined: no pinning, and nothing to pin.
+ *
+ * A discriminated union rather than `RunnerResult<string | undefined>`: the failure branch is generic-free, so every
+ * call site can return it into its own `RunnerResult<T>` without a cast.
  */
-function caDerFor(baseUrl: string): RunnerResult<string | undefined> {
-  if (!isSecureUrl(baseUrl)) return { ok: true, value: undefined }
+type CaDecision = { ok: true; caDer: string | undefined } | { ok: false; code: RunnerErrorCode; error: string }
+
+function caDerFor(baseUrl: string): CaDecision {
+  if (!isSecureUrl(baseUrl)) return { ok: true, caDer: undefined }
   const ca = kRunnerCaStore().getCa()
   if (!ca) {
     return {
@@ -64,7 +69,7 @@ function caDerFor(baseUrl: string): RunnerResult<string | undefined> {
     }
   }
   try {
-    return { ok: true, value: bytesToBase64(pemToBytes(ca.certPem, "CERTIFICATE")) }
+    return { ok: true, caDer: bytesToBase64(pemToBytes(ca.certPem, "CERTIFICATE")) }
   } catch (err: any) {
     return { ok: false, code: "tls_untrusted", error: `tls_untrusted: The stored runner CA is unusable: ${String(err?.message ?? err)}` }
   }
@@ -213,14 +218,14 @@ export async function runnerHealth(
 ): Promise<RunnerResult<RunnerHealth>> {
   const baseUrl = overrides?.baseUrl ?? runner.baseUrl
   const ca = caDerFor(baseUrl)
-  if (!ca.ok) return ca as RunnerResult<RunnerHealth>
+  if (!ca.ok) return { ok: false, code: ca.code, error: ca.error }
   const token = overrides?.token?.trim() || (await kRunnerRegistry().tokenOf(runner.id))
   const headers: Record<string, string> = {}
   if (token) headers.authorization = `Bearer ${token}`
 
   let text = ""
   const res = await runnerRequest(
-    { method: "GET", url: joinUrl(baseUrl, "/v1/health"), caDer: ca.value, headers, onText: (c) => (text += c) },
+    { method: "GET", url: joinUrl(baseUrl, "/v1/health"), caDer: ca.caDer, headers, onText: (c) => (text += c) },
     signal
   )
   if (res.errorCode) return transportFailure(res.errorCode, res.errorMessage)
@@ -250,7 +255,7 @@ function kRunnerRegistryToken(runnerId: string): Promise<string | null> {
 /** `/v1/envs` takes no body: an environment is an empty workspace. */
 export async function runnerCreateEnv(runner: RunnerRecord, signal?: AbortSignal): Promise<RunnerResult<{ envId: string }>> {
   const ca = caDerFor(runner.baseUrl)
-  if (!ca.ok) return ca as RunnerResult<{ envId: string }>
+  if (!ca.ok) return { ok: false, code: ca.code, error: ca.error }
   const token = await kRunnerRegistryToken(runner.id)
 
   let text = ""
@@ -258,7 +263,7 @@ export async function runnerCreateEnv(runner: RunnerRecord, signal?: AbortSignal
     {
       method: "POST",
       url: joinUrl(runner.baseUrl, "/v1/envs"),
-      caDer: ca.value,
+      caDer: ca.caDer,
       headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
       body: "{}",
       onText: (c) => (text += c),
@@ -284,7 +289,7 @@ export async function runnerUploadZip(
   signal?: AbortSignal
 ): Promise<RunnerResult<{ files: number; bytes: number }>> {
   const ca = caDerFor(runner.baseUrl)
-  if (!ca.ok) return ca as RunnerResult<{ files: number; bytes: number }>
+  if (!ca.ok) return { ok: false, code: ca.code, error: ca.error }
   const token = await kRunnerRegistryToken(runner.id)
 
   let text = ""
@@ -293,7 +298,7 @@ export async function runnerUploadZip(
     {
       method: "POST",
       url: joinUrl(runner.baseUrl, `/v1/envs/${envId}/upload${query}`),
-      caDer: ca.value,
+      caDer: ca.caDer,
       headers: {
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         "content-type": "application/zip",
@@ -329,7 +334,7 @@ export async function runnerExec(
   signal?: AbortSignal
 ): Promise<RunnerResult<{ exitCode: number; output: string }>> {
   const ca = caDerFor(runner.baseUrl)
-  if (!ca.ok) return ca as RunnerResult<{ exitCode: number; output: string }>
+  if (!ca.ok) return { ok: false, code: ca.code, error: ca.error }
   const token = await kRunnerRegistryToken(runner.id)
 
   let output = ""
@@ -358,7 +363,7 @@ export async function runnerExec(
     {
       method: "POST",
       url: joinUrl(runner.baseUrl, `/v1/envs/${envId}/exec`),
-      caDer: ca.value,
+      caDer: ca.caDer,
       headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
       body: JSON.stringify({ cmd, timeout_ms: clamped }),
       onText: (chunk) => reader.feed(chunk),
@@ -411,7 +416,7 @@ export async function runnerDownloadZip(
   signal?: AbortSignal
 ): Promise<RunnerResult<{ zipPath: string; status: number }>> {
   const ca = caDerFor(runner.baseUrl)
-  if (!ca.ok) return ca as RunnerResult<{ zipPath: string; status: number }>
+  if (!ca.ok) return { ok: false, code: ca.code, error: ca.error }
   const token = await kRunnerRegistryToken(runner.id)
 
   const dir = await stageRunnerDir("down")
@@ -420,7 +425,7 @@ export async function runnerDownloadZip(
     {
       method: "POST",
       url: joinUrl(runner.baseUrl, `/v1/envs/${envId}/download`),
-      caDer: ca.value,
+      caDer: ca.caDer,
       headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
       body: JSON.stringify({ path: runnerPath }),
       // Native sink: the archive never passes through JS.
@@ -459,14 +464,14 @@ export async function runnerRelease(
   signal?: AbortSignal
 ): Promise<RunnerResult<{ released: boolean }>> {
   const ca = caDerFor(runner.baseUrl)
-  if (!ca.ok) return ca as RunnerResult<{ released: boolean }>
+  if (!ca.ok) return { ok: false, code: ca.code, error: ca.error }
   const token = await kRunnerRegistryToken(runner.id)
   let text = ""
   const res = await runnerRequest(
     {
       method: "POST",
       url: joinUrl(runner.baseUrl, `/v1/envs/${envId}/release`),
-      caDer: ca.value,
+      caDer: ca.caDer,
       headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
       body: "{}",
       onText: (c) => (text += c),

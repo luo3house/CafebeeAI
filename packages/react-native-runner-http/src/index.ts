@@ -101,7 +101,10 @@ let requestSeq = 0
  */
 export function runnerRequest(init: RunnerRequestInit, signal?: AbortSignal): Promise<RunnerResponse> {
   return new Promise<RunnerResponse>((resolve) => {
-    if (!NativeRunnerHttp) {
+    // Captured as a local: the null guard's narrowing does not survive into the closures below (an imported
+    // binding is re-checked by TS at each use), and every use in this function legitimately assumes it exists.
+    const native = NativeRunnerHttp
+    if (!native) {
       resolve({ status: 0, errorCode: 'net_unreachable', errorMessage: 'The runner transport module is not available in this build.' })
       return
     }
@@ -124,7 +127,7 @@ export function runnerRequest(init: RunnerRequestInit, signal?: AbortSignal): Pr
     const onAbort = () => {
       if (settled) return
       try {
-        NativeRunnerHttp.cancel(id)
+        native.cancel(id)
       } catch {
         // call may already be gone
       }
@@ -135,11 +138,15 @@ export function runnerRequest(init: RunnerRequestInit, signal?: AbortSignal): Pr
       const payload = parseEvent(raw)
       if (!payload || payload.id !== id) return
       if (payload.t === 'text') {
-        init.onText?.(payload.data ?? '')
+        // payload fields are `unknown` (the wire shape is checked, not typed): narrow before handing them on.
+        init.onText?.(typeof payload.data === 'string' ? payload.data : '')
         return
       }
       if (payload.t === 'end') {
-        finish({ status: typeof payload.status === 'number' ? payload.status : 0, path: payload.path })
+        finish({
+          status: typeof payload.status === 'number' ? payload.status : 0,
+          path: typeof payload.path === 'string' ? payload.path : undefined,
+        })
         return
       }
       finish({
@@ -152,7 +159,7 @@ export function runnerRequest(init: RunnerRequestInit, signal?: AbortSignal): Pr
     signal?.addEventListener('abort', onAbort, { once: true })
 
     try {
-      NativeRunnerHttp.request(
+      native.request(
         JSON.stringify({
           id,
           method: init.method,
