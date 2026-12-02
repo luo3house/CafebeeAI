@@ -89,3 +89,4 @@ yarn-error.log
 /.debug-fs/
 
 config.yaml
+dist/
