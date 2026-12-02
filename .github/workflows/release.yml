@@ -14,7 +14,7 @@ name: Release Android APK
 # locally and commit it to keep the repo in sync. Do not re-add a ~/.npm cache,
 # `cache: npm`, or `npm ci` here.
 env:
-  CACHE_VERSION: v1
+  CACHE_VERSION: v2
 
 on:
   push:
