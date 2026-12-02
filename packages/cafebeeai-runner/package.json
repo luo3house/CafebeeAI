@@ -8,8 +8,7 @@
   },
   "scripts": {
     "dev": "node scripts/tsx.js src/index.ts",
-    "build": "node scripts/tsb.js src/index.ts -o=dist/runner.js",
-    "start": "node dist/runner.js",
+    "build": "node scripts/tsb.js src/index.ts -o=dist/main.js",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
