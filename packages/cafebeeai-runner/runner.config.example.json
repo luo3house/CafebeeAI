@@ -1,3 +1,0 @@
-{
-  "_removed": "Removed: the runner configuration is now ONE flat YAML file located by the CONFIG_FILE environment variable. See runner.config.example.yaml. YAML is a JSON superset, so an old JSON config still loads - this file is only a tombstone so nobody copies the retired format."
-}

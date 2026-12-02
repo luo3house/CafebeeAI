@@ -1,6 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
-  <!-- The server binds 127.0.0.1 only: no INTERNET permission is needed for the socket to listen,
-       and the build container's own outbound traffic rides the app's existing INTERNET grant. -->
-
-</manifest>
