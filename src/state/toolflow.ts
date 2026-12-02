@@ -1,12 +1,13 @@
 /**
- * toolflow: the `write_file` / `edit_file` / `download_file` / `run_javascript` user-confirmation bridge (inline in the tool_call card, no dialog).
+ * toolflow: the `write_file` / `edit_file` / `delete_file` / `download_file` / `run_javascript` user-confirmation bridge (inline in the tool_call card, no dialog).
  * Two-layer approval (highest priority first):
  *   1. App-level auto-approve switch (settings.autoApproveWrites) → short-circuit pass, never queued;
  *   2. Per-card confirmation (default): the pending queue matches by toolCallId to the owning tool card, which shows
- *      approve/reject ([Reject][Approve] write/edit/run_javascript, [Reject][Open][Approve] download; Open is inspection-only).
+ *      approve/reject ([Reject][Approve] write/edit/delete/run_javascript, [Reject][Open][Approve] download; Open is inspection-only).
  * A pending item is the "awaiting confirmation" state itself (same shape as formflow; tool cards query the queue by toolCallId to render buttons);
  * "don't ask again in this session" and WriteToolScope were removed along with the dialog.
- * The pending union is discriminated on `tool`: write/edit/download carry path/url/overwrite, run_javascript carries the frozen `code` snapshot.
+ * The pending union is discriminated on `tool`: write/edit/download carry path/url/overwrite, delete carries path + the frozen
+ * `isDirectory` flag (drives the preview warning copy), run_javascript carries the frozen `code` snapshot.
  * Download-only transient channel: `progress` (toolCallId → bytes) is fed by the blob-util stream progress handler while a
  * download runs; in-memory display only (never persisted, cleared when the tool settles), read by the card only at Running.
  * Stop/preempt/abort wrap-up clears only this conversation's pending items (cancelWriteConfirmationsFor), leaving other parallel conversations untouched.
@@ -16,7 +17,7 @@ import { settings } from "./settings"
 import { notifyHumanWait } from "./notifications"
 import type { ToolCallKind } from "../core/chats"
 
-export type WriteToolName = "write_file" | "edit_file" | "download_file"
+export type WriteToolName = "write_file" | "edit_file" | "download_file" | "delete_file"
 
 interface PendingBase {
   id: string
@@ -28,7 +29,7 @@ interface PendingBase {
 }
 
 export interface PendingWriteConfirmation extends PendingBase {
-  tool: WriteToolName
+  tool: "write_file" | "edit_file" | "download_file"
   path: string
   /** write_file: full content; edit_file: new_string; download_file: none (the file is only fetched after approval) */
   content?: string
@@ -45,7 +46,14 @@ export interface PendingEvalConfirmation extends PendingBase {
   code: string
 }
 
-export type PendingToolConfirmation = PendingWriteConfirmation | PendingEvalConfirmation
+export interface PendingDeleteConfirmation extends PendingBase {
+  tool: "delete_file"
+  path: string
+  /** Frozen at request time: drives the preview warning copy (file = "This cannot be undone." / folder = recursive warning) */
+  isDirectory: boolean
+}
+
+export type PendingToolConfirmation = PendingWriteConfirmation | PendingEvalConfirmation | PendingDeleteConfirmation
 
 /** download_file transfer progress (toolCallId → bytes); total = 0 means the server sent no usable Content-Length */
 export interface DownloadProgress {
@@ -68,7 +76,7 @@ export const toolflow = proxy<ToolflowState>({
 })
 
 function requestConfirmation(
-  req: Omit<PendingWriteConfirmation, "id" | "createdAt"> | Omit<PendingEvalConfirmation, "id" | "createdAt">
+  req: Omit<PendingWriteConfirmation, "id" | "createdAt"> | Omit<PendingDeleteConfirmation, "id" | "createdAt"> | Omit<PendingEvalConfirmation, "id" | "createdAt">
 ): Promise<boolean> {
   if (settings.autoApproveWrites) return Promise.resolve(true)
   return new Promise((resolve) => {
@@ -87,6 +95,11 @@ function requestConfirmation(
 export function requestWriteConfirmation(
   req: Omit<PendingWriteConfirmation, "id" | "createdAt">
 ): Promise<boolean> {
+  return requestConfirmation(req)
+}
+
+/** Same bridge as write confirmation (auto-approve governs it too); the card renders [Reject][Approve] and the preview shows the delete warning */
+export function requestDeleteConfirmation(req: Omit<PendingDeleteConfirmation, "id" | "createdAt">): Promise<boolean> {
   return requestConfirmation(req)
 }
 

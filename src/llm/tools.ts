@@ -1,9 +1,9 @@
 /**
- * The fixed eight tools: read_file / list_files / search_files / write_file / edit_file / download_file / show_form / run_javascript.
+ * The fixed nine tools: read_file / list_files / search_files / write_file / edit_file / delete_file / download_file / show_form / run_javascript.
  * Hand-written JSON Schema (replacing the AI SDK's tool()/zodSchema()) + executors;
  * scope locked to the Project directory, the git repository internals (`.git`) are off-limits (all other hidden files/dirs are allowed;
  * app state lives outside the Project in project-meta/, so nothing else needs reserving);
- * write_file / edit_file / download_file go through user confirmation (toolflow two-layer approval: app-level auto-pass / per-card confirmation);
+ * write_file / edit_file / delete_file / download_file go through user confirmation (toolflow two-layer approval: app-level auto-pass / per-card confirmation);
  * reads above 64KB are truncated; read/edit/search/show_form gate on CONTENT (a NUL probe on the
  * already-decoded text, see core/file-sniff.ts) rather than an extension whitelist, with pre-read
  * size caps (8 MB read / 512 KB edit) bounding the cost of deciding;
@@ -20,13 +20,14 @@
  */
 import ReactNativeBlobUtil from "react-native-blob-util"
 import type { ToolCallKind } from "../core/chats"
-import { joinPath, readText, listDir, writeText, exists, isDirectory, statOf, moveInto, unlink } from "../core/fs"
+import { joinPath, readText, listDir, writeText, exists, isDirectory, statOf, moveInto, unlink, unlinkRecursive } from "../core/fs"
 import { projectRoot } from "../core/projects"
 import { normalizeRelativePath, isLikelyBinaryExtension, matchGlob, RESERVED_SEGMENTS } from "../core/paths"
 import { detectContentKind, contentRejectionMessage } from "../core/file-sniff"
 import { stageDownloadTmp } from "../core/import-export"
 import {
   requestWriteConfirmation,
+  requestDeleteConfirmation,
   requestDownloadConfirmation,
   requestEvalConfirmation,
   setDownloadProgress,
@@ -466,6 +467,51 @@ export function buildTools(projectId: string): ToolDef[] {
           return { ok: true, overwritten: true, replacements: replaceAll ? count : 1 }
         } catch (err: any) {
           return { ok: false, error: `Write failed: ${err?.message ?? String(err)}` }
+        }
+      },
+    },
+
+    {
+      name: "delete_file",
+      description:
+        "Delete a file or directory inside the Project workspace. Directories require recursive=true (it deletes the directory and everything inside it). The user is asked to confirm before the deletion is applied (skipped when auto-approval is enabled).",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "File or directory path relative to the Project root" },
+          recursive: { type: "boolean", description: "Required to delete a directory; deletes the directory and all its contents (default false)" },
+        },
+        required: ["path"],
+      },
+      execute: async (args, ctx) => {
+        const path = asString(args.path)
+        if (!path) return { ok: false, error: "Missing required argument: path" }
+        let abs: string
+        try {
+          abs = resolveToolPath(projectId, path)
+        } catch (err: any) {
+          return { ok: false, error: String(err?.message ?? err) }
+        }
+        if (!(await exists(abs))) return { ok: false, error: `File not found: ${path}` }
+        const dir = await isDirectory(abs)
+        if (dir && args.recursive !== true) {
+          return { ok: false, error: `Path is a directory: ${path}. Pass recursive=true to delete it.` }
+        }
+        const approved = await requestDeleteConfirmation({
+          tool: "delete_file",
+          toolCallId: ctx.toolCallId,
+          projectId,
+          convId: ctx.convId,
+          path,
+          isDirectory: dir,
+        })
+        if (!approved) return { ok: false, rejected: true, error: "The user rejected this delete request" }
+        try {
+          if (dir) await unlinkRecursive(abs)
+          else await unlink(abs)
+          return { ok: true }
+        } catch (err: any) {
+          return { ok: false, error: `Delete failed: ${err?.message ?? String(err)}` }
         }
       },
     },

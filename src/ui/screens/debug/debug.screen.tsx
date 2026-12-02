@@ -2,7 +2,8 @@
  * Debug page: a showcase of every tool_call card component (one row per demo: 3~4-word title cell + content cell,
  * display-only with no real function, used to check that card styling is aligned).
  * Write confirmation is now inline on the tool card (no popup); the demo covers the "pending confirmation" card form via debugWritePending:
- * buttons hook to no real action and tapping the card opens the read-only preview. The download card demos the same override shape
+ * buttons hook to no real action and tapping the card opens the read-only preview. delete_file rides the same debugWritePending override
+ * (isDirectory drives the preview warning, content is omitted - file + folder pending rows included). The download card demos the same override shape
  * (debugDownloadPending for the [Reject][Open][Approve] hub form; Open still shows the real "Open external URL" confirm dialog and links out,
  * and the body tap routes to the real ToolDetail screen (with the pending approval note) - display-safe; progress rides debugDownloadProgress,
  * total-less variant included; Done carries the size indicator).
@@ -173,6 +174,40 @@ const TOOL_CARD_DEMOS: ToolCardDemo[] = [
     part: {
       type: "tool_call", id: "dbg_edit_err", name: "edit_file", status: "error",
       args: { path: "src/app.ts" }, error: "old_string not found in src/app.ts",
+    },
+  },
+  {
+    key: "delete-pending",
+    title: "Delete file pending",
+    part: {
+      type: "tool_call", id: "dbg_del_pend", name: "delete_file", status: "running",
+      args: { path: "demo/sample.txt" },
+    },
+    debugWritePending: { tool: "delete_file", path: "demo/sample.txt", isDirectory: false, overwrite: false },
+  },
+  {
+    key: "delete-folder-pending",
+    title: "Delete folder pending",
+    part: {
+      type: "tool_call", id: "dbg_del_pend_dir", name: "delete_file", status: "running",
+      args: { path: "demo/assets", recursive: true },
+    },
+    debugWritePending: { tool: "delete_file", path: "demo/assets", isDirectory: true, overwrite: false },
+  },
+  {
+    key: "delete-ok",
+    title: "Delete file done",
+    part: {
+      type: "tool_call", id: "dbg_del_ok", name: "delete_file", status: "ok",
+      args: { path: "demo/sample.txt" }, result: '{"ok":true}',
+    },
+  },
+  {
+    key: "delete-rejected",
+    title: "Delete file rejected",
+    part: {
+      type: "tool_call", id: "dbg_del_rej", name: "delete_file", status: "rejected",
+      args: { path: "demo/sample.txt" }, error: "The user rejected this delete request",
     },
   },
   {

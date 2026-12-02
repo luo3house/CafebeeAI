@@ -1,9 +1,10 @@
 /**
  * Tool-call card: name/status/args/result each take exactly one line, overlong content is truncated without expanding (line height locked by global font size).
  * Three "hub card" exceptions (while waiting on a human the card itself is the confirmation/action entry, no popup):
- * - write_file / edit_file: a toolflow pending hit by toolCallId → inline [Reject][Approve] TagButton pills + tapping the card opens a read-only preview
- *   (path / overwrite warning / content or old-new contrast); the buttons appear only on the **newest record** (interactive);
- *   once resolved the card collapses back to one read-only line; stop/preempt finalization lands on "Cancelled".
+ * - write_file / edit_file / delete_file: a toolflow pending hit by toolCallId → inline [Reject][Approve] TagButton pills + tapping the card opens a read-only preview
+ *   (path / overwrite warning / content or old-new contrast; delete shows only the irreversible warning - file "This cannot be undone." /
+ *   folder "Everything inside it will be deleted too." - never content); the buttons appear only on the **newest record** (interactive);
+ *   once resolved the card collapses back to one read-only line (delete at Done = plain "Done"); stop/preempt finalization lands on "Cancelled".
  * - download_file: same hub shape with [Reject][Open][Approve] (Open sits BETWEEN Reject and Approve and is inspection-only -
  *   it shows the "Open external URL" ConfirmDialog and then Linking.openURL, never approving or rejecting; the card stays Pending);
  *   its body tap is the unified ToolDetail screen like every other card (pending state carries an approvalNote there:
@@ -34,7 +35,7 @@ import { useSnapshot } from "valtio"
 import { fs } from "../../app/app.ui.theme"
 import type { MessagePartToolCall } from "../../core/chats"
 import { formflow, rejectForm } from "../../state/formflow"
-import { toolflow, resolveWriteConfirmation, type WriteToolName, type PendingWriteConfirmation } from "../../state/toolflow"
+import { toolflow, resolveWriteConfirmation, type WriteToolName, type PendingWriteConfirmation, type PendingDeleteConfirmation } from "../../state/toolflow"
 import { showNotice } from "../../state/notice"
 import { formatBytes, utf8ByteLength } from "../../llm/form-doc"
 import { AppDialog } from "./app-dialog"
@@ -56,6 +57,7 @@ export const NAME_LABEL: Record<MessagePartToolCall["name"], string> = {
   list_files: "List files",
   search_files: "Search files",
   edit_file: "Edit file",
+  delete_file: "Delete file",
   download_file: "Download file",
   show_form: "Show form",
   run_javascript: "Run JavaScript",
@@ -75,9 +77,12 @@ export interface ToolCardDebugWritePending {
   id?: string
   tool: WriteToolName
   path: string
-  content: string
+  /** write_file: full content; edit_file: new_string; delete_file: omitted (never previewed) */
+  content?: string
   oldContent?: string
   overwrite: boolean
+  /** delete_file only: frozen file/folder flag driving the preview warning copy */
+  isDirectory?: boolean
 }
 
 export interface ToolCardDebugDownloadPending {
@@ -117,7 +122,7 @@ export function ToolCard({
     return <DownloadToolCard part={part} interactive={interactive} debugPending={debugDownloadPending} debugProgress={debugDownloadProgress} />
   }
 
-  if (part.name === "write_file" || part.name === "edit_file") {
+  if (part.name === "write_file" || part.name === "edit_file" || part.name === "delete_file") {
     return <WriteToolCard part={part} interactive={interactive} debugPending={debugWritePending} />
   }
 
@@ -215,8 +220,8 @@ function WriteToolCard({ part, interactive, debugPending }: { part: MessagePartT
   const [preview, setPreview] = useState(false)
   const openDetail = (indicator: string) => navigation.navigate("ToolDetail", { part, indicator })
   const realPending = flowSnap.pending.find(
-    (p): p is PendingWriteConfirmation & { tool: "write_file" | "edit_file" } =>
-      p.toolCallId === part.id && (p.tool === "write_file" || p.tool === "edit_file")
+    (p): p is (PendingWriteConfirmation & { tool: "write_file" | "edit_file" }) | PendingDeleteConfirmation =>
+      p.toolCallId === part.id && (p.tool === "write_file" || p.tool === "edit_file" || p.tool === "delete_file")
   )
   const pending = realPending ?? debugPending
   const isDebug = !realPending && !!debugPending
@@ -331,7 +336,8 @@ function WriteToolCard({ part, interactive, debugPending }: { part: MessagePartT
   )
 }
 
-/** Read-only preview of a write operation awaiting confirmation (the display part of the old confirmation dialog; no buttons, actions live only inline on the card) */
+/** Read-only preview of a write/delete operation awaiting confirmation (the display part of the old confirmation dialog; no buttons, actions live only inline on the card).
+ * delete shows only path + the irreversible warning (file/folder), never content. */
 function WritePreviewDialog({
   visible,
   onClose,
@@ -339,30 +345,40 @@ function WritePreviewDialog({
 }: {
   visible: boolean
   onClose: () => void
-  pending: ToolCardDebugWritePending | { tool: WriteToolName; path: string; content?: string; oldContent?: string; overwrite: boolean }
+  pending: ToolCardDebugWritePending | { tool: WriteToolName; path: string; content?: string; oldContent?: string; overwrite?: boolean; isDirectory?: boolean }
 }) {
   const theme = useTheme()
+  const isDelete = pending.tool === "delete_file"
   const isEdit = pending.tool === "edit_file"
   const writeContent = pending.content ?? ""
+  const deleteTitle = pending.isDirectory ? "Delete folder" : "Delete file"
+  const deleteWarning = pending.isDirectory ? "Everything inside it will be deleted too." : "This cannot be undone."
   return (
     <AppDialog visible={visible} onDismiss={onClose}>
-      <AppDialog.Title style={dialogCompact.title}>{isEdit ? "Edit file" : pending.overwrite ? "Overwrite file" : "Write file"}</AppDialog.Title>
+      <AppDialog.Title style={dialogCompact.title}>
+        {isDelete ? deleteTitle : isEdit ? "Edit file" : pending.overwrite ? "Overwrite file" : "Write file"}
+      </AppDialog.Title>
       <AppDialog.ScrollArea style={dialogCompact.scrollArea}>
         <View style={{ paddingHorizontal: 2 }}>
           <PaperText variant="bodyMedium" style={{ color: theme.colors.onSurface, marginBottom: 6 }}>
             Path: {pending.path}
           </PaperText>
-          {!isEdit && pending.overwrite ? (
+          {isDelete ? (
+            <PaperText variant="bodySmall" style={{ color: theme.colors.error, marginBottom: 6 }}>
+              {deleteWarning}
+            </PaperText>
+          ) : null}
+          {!isDelete && !isEdit && pending.overwrite ? (
             <PaperText variant="bodySmall" style={{ color: theme.colors.error, marginBottom: 6 }}>
               This file already exists and will be overwritten once approved.
             </PaperText>
           ) : null}
-          {isEdit ? (
+          {!isDelete && isEdit ? (
             <View>
               <PreviewBlock label="Original" text={pending.oldContent ?? ""} />
               <PreviewBlock label="Replace with" text={writeContent} />
             </View>
-          ) : (
+          ) : !isDelete ? (
             <View style={[styles.previewBoxLarge, { backgroundColor: theme.colors.surfaceVariant }]}>
               <ScrollView style={{ flex: 1 }}>
                 <PaperText variant="bodySmall" selectable style={{ color: theme.colors.onSurface }}>
@@ -370,7 +386,7 @@ function WritePreviewDialog({
                 </PaperText>
               </ScrollView>
             </View>
-          )}
+          ) : null}
         </View>
       </AppDialog.ScrollArea>
       <AppDialog.Actions style={dialogCompact.actions}>
