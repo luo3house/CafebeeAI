@@ -219,14 +219,16 @@ class RunnerHttpModule(reactContext: ReactApplicationContext) : NativeRunnerHttp
             emitEnd(id, status, target.absolutePath)
             return
         }
-        // Text/SSE: emit raw chunks; the SSE line-tail parser lives in JS so both consumers share one implementation.
+        // Text/SSE: emit line by line; the SSE line-tail parser lives in JS so both consumers share one implementation.
+        // `readUtf8Line` rather than a CharArray chunk read: okio only accepts ByteArray (the CharArray form never
+        // compiled), and decoding one whole line at a time keeps a multi-byte UTF-8 character that straddles a
+        // socket read from turning into U+FFFD. The runner terminates every SSE frame with \n, and a final line
+        // without one is returned at EOF, so no payload is lost.
         val source = response.body?.source()
         if (source != null) {
-            val buffer = CharArray(8192)
-            while (!source.exhausted()) {
-                val read = source.read(buffer, 0, buffer.size)
-                if (read <= 0) break
-                emitText(id, String(buffer, 0, read))
+            while (true) {
+                val line = source.readUtf8Line() ?: break
+                emitText(id, "$line\n")
             }
         }
         emitEnd(id, status)
