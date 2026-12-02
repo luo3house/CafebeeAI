@@ -34,6 +34,9 @@ export const AppSettingsSpecSchema = z.object({
   auto_approve_writes: z.boolean().optional(),
   // persisted locally (rule 39) but NEVER applied on import - enabling needs the interactive permission ask
   completion_notifications: z.boolean().optional(),
+  // persisted locally (rule 40) but NEVER applied on import - enabling accepts files leaving the device and
+  // arbitrary commands running on a remote machine, so it must be flipped locally
+  runner_enabled: z.boolean().optional(),
 })
 
 export type AppSettingsSpec = z.infer<typeof AppSettingsSpecSchema>

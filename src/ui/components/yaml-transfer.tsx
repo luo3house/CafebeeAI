@@ -40,7 +40,7 @@ import {
 
 export interface YamlTransferOptions {
   navigation: any
-  /** kinds this surface imports (single kind on pages; all five on Settings "Import data") */
+  /** kinds this surface imports (single kind on pages; every kind on Settings "Import data") */
   accepted: readonly string[]
   /** staged backup file name prefix: `providers` -> `providers-<ts>.yaml` */
   filePrefix: string

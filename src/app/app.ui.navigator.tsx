@@ -35,6 +35,8 @@ import { ConversationsScreen } from "../ui/screens/chat/conversations.screen"
 import { ModelPickerScreen } from "../ui/screens/chat/model-picker.screen"
 import { SystemPromptsScreen } from "../ui/screens/settings/system-prompts.screen"
 import { SkillsScreen } from "../ui/screens/settings/skills.screen"
+import { RunnersScreen } from "../ui/screens/settings/runners.screen"
+import { RunnerCaScreen } from "../ui/screens/settings/runner-ca.screen"
 import { DebugScreen } from "../ui/screens/debug/debug.screen"
 import { GitControlScreen } from "../ui/screens/git/git-control.screen"
 import { GitRemoteScreen } from "../ui/screens/git/git-remote.screen"
@@ -71,6 +73,8 @@ export type RootStackParamList = {
   ModelPicker: undefined
   SystemPrompts: undefined
   Skills: undefined
+  Runners: undefined
+  RunnerCa: undefined
   Debug: undefined
   GitControl: { projectId: string }
   GitRemote: { projectId: string }
@@ -184,6 +188,8 @@ export function RootNavigator() {
         <Stack.Screen name="ModelPicker" component={ModelPickerScreen} options={{ title: "Select Provider / Model" }} />
         <Stack.Screen name="SystemPrompts" component={SystemPromptsScreen} options={{ title: "System Prompts" }} />
         <Stack.Screen name="Skills" component={SkillsScreen} options={{ title: "Skills" }} />
+        <Stack.Screen name="Runners" component={RunnersScreen} options={{ title: "Runner Management" }} />
+        <Stack.Screen name="RunnerCa" component={RunnerCaScreen} options={{ title: "Runner CA" }} />
         <Stack.Screen name="Debug" component={DebugScreen} options={{ title: "Debug" }} />
         <Stack.Screen name="GitControl" component={GitControlScreen} options={{ title: "Git" }} />
         <Stack.Screen name="GitRemote" component={GitRemoteScreen} options={{ title: "Remote" }} />

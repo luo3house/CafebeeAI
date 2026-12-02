@@ -6,7 +6,7 @@ import { Platform, PermissionsAndroid, ScrollView, StyleSheet, View } from "reac
 import { List, Divider, RadioButton, Switch } from "react-native-paper"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useSnapshot } from "valtio"
-import { settings, setThemeMode, setReasoningMode, setAutoApproveWrites, setFontScale, setCompletionNotifications, FONT_SCALE_PRESETS, type ThemeMode } from "../../../state/settings"
+import { settings, setThemeMode, setReasoningMode, setAutoApproveWrites, setFontScale, setCompletionNotifications, setRunnerEnabled, FONT_SCALE_PRESETS, type ThemeMode } from "../../../state/settings"
 
 import { ConfirmDialog } from "../../components/confirm-dialog"
 import { useYamlTransfer } from "../../components/yaml-transfer"
@@ -20,8 +20,9 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
   const insets = useSafeAreaInsets()
   const [confirmAuto, setConfirmAuto] = useState(false)
   const [confirmNotifications, setConfirmNotifications] = useState(false)
+  const [confirmRunner, setConfirmRunner] = useState(false)
 
-  // Full-app transfer (rule 38): the one surface that imports/exports ALL five kinds in one stream.
+  // Full-app transfer (rule 38): the one surface that imports/exports EVERY kind in one stream.
   const backup = useYamlTransfer({
     navigation,
     accepted: ALL_KINDS,
@@ -29,7 +30,7 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
     noun: "app data",
     withSecrets: true,
     exportDescription:
-      "Writes one backup stream: v1/provider documents, v1/git_credential documents, v1/system_prompt documents, v1/skill documents, then the single v1/app_settings document (theme, reasoning mode, font size, auto-approve, completion notifications). Secret values are written as \"-- DEDUCTED --\" placeholders unless you include them.",
+      "Writes one backup stream: v1/provider documents, v1/git_credential documents, v1/system_prompt documents, v1/skill documents, the single v1/app_settings document (theme, reasoning mode, font size, auto-approve, completion notifications), and the single v1/tls_ca document for the runner CA when one exists. Secret values are written as \"-- DEDUCTED --\" placeholders unless you include them.",
     importDescription:
       "Apply a full or partial v1/* backup: every document whose kind this app knows is routed to its registry (the kind pages can also import single-kind streams on their own). Ids are preserved whenever they are free.",
   })
@@ -73,6 +74,11 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
     }
     setCompletionNotifications(false)
     cancelAllNotifications()
+  }
+
+  const toggleRunner = (next: boolean) => {
+    if (next) setConfirmRunner(true)
+    else setRunnerEnabled(false)
   }
 
   const fontPresets = [
@@ -239,11 +245,55 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
       </List.Section>
 
       <List.Section>
+        <List.Subheader>Remote runner</List.Subheader>
+        <List.Item
+          style={styles.listItem}
+          title="Remote runner (experimental)"
+          description="Let the AI upload code to a machine you own, run commands there, and bring results back"
+          left={(p) => <List.Icon {...p} icon="server-network" />}
+          onPress={() => toggleRunner(!snap.runnerEnabled)}
+          right={() => (
+            <View style={styles.switchWrap}>
+              <Switch value={snap.runnerEnabled} onValueChange={toggleRunner} />
+            </View>
+          )}
+        />
+        <Divider />
+        <List.Item
+          style={styles.listItem}
+          title="Runner Management"
+          description="Endpoints, tags, environment templates and access tokens"
+          left={(p) => <List.Icon {...p} icon="server" />}
+          onPress={() => navigation.navigate("Runners")}
+        />
+        <Divider />
+        <List.Item
+          style={styles.listItem}
+          title="Runner CA"
+          description="Sign leaf certificates for your runners; the CA key never leaves this device"
+          left={(p) => <List.Icon {...p} icon="shield-key-outline" />}
+          onPress={() => navigation.navigate("RunnerCa")}
+        />
+        <ConfirmDialog
+          visible={confirmRunner}
+          title="Enable the remote runner?"
+          body="Project files you choose will leave this device and be sent to a runner endpoint you configure, where shell commands run with no isolation or resource limits - a command can exhaust that machine. A runner machine is a temporary workbench on hardware you own, not a sandbox. Bring results back into the project only after approving the file list."
+          confirmLabel="Enable"
+          danger
+          onConfirm={() => {
+            setRunnerEnabled(true)
+            setConfirmRunner(false)
+          }}
+          onCancel={() => setConfirmRunner(false)}
+        />
+      </List.Section>
+
+      <List.Section>
         <List.Subheader>Data & backup</List.Subheader>
         <List.Item
           style={styles.listItem}
           title="Export all data"
-          description="One YAML stream: providers, git credentials, prompts, skills, settings"
+          description="One YAML stream: providers, git credentials, prompts, skills, settings, runner CA"
           left={(p) => <List.Icon {...p} icon="export-variant" />}
           onPress={backup.openExport}
         />

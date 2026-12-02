@@ -3,8 +3,8 @@
  *
  * Format (breaking change 2026-11-24 — files exported by rule 30's old `v1/providers` format are rejected with
  * an explicit unknown-kind error, no alias import): `---`-separated YAML documents, each `{ kind, spec }` with
- * snake_case spec keys. Five kinds are live: `v1/provider`, `v1/git_credential`, `v1/system_prompt`,
- * `v1/skill`, `v1/app_settings`.
+ * snake_case spec keys. Six kinds are live: `v1/provider`, `v1/git_credential`, `v1/system_prompt`,
+ * `v1/skill`, `v1/app_settings`, `v1/tls_ca` (the runner CA, rule 40).
  *
  * Secret handling: export REPLACES each secret value with the sentinel string `-- DEDUCTED --` unless the export
  * dialog's "Include secrets" checkbox opts in. Import semantics for secret fields are uniform:
@@ -14,10 +14,10 @@
  * Import error model: file-level structure failures (YAML syntax error, non-mapping document, unknown kind)
  * ABORT the whole import atomically - precheck runs before any write. Per-document schema errors are collected
  * (`document #n (v1/kind): message`); documents of a known-but-unaccepted kind count as `skipped` (the kind-routed
- * page applies only its own kinds; Settings' "Import data" accepts all five).
+ * page applies only its own kinds; Settings' "Import data" accepts all of them).
  *
- * This module holds only the envelope, the sentinel, staging/reading and the router. The five kind modules
- * (providers-transfer / git-cred-transfer / prompts-transfer / skills-transfer / app-settings) import these
+ * This module holds only the envelope, the sentinel, staging/reading and the router. The six kind modules
+ * (providers-transfer / git-cred-transfer / prompts-transfer / skills-transfer / app-settings / runner-tls-transfer) import these
  * primitives and export a self-validating `apply(raw)` thunk with no back-reference into this file. The registry
  * (src/core/transfer-registry.ts) assembles them and owns the stream renderers.
  */
@@ -29,13 +29,22 @@ import { joinPath, ensureDir, writeText, readText } from "./fs"
 /** Sentinel written in place of a secret when "Include secrets" is off (rule 38). */
 export const DEDUCTED = "-- DEDUCTED --"
 
-/** The five live document kinds (rule 38; singular, breaking rename from `v1/providers`). */
+/** The live document kinds (rule 38; singular, breaking rename from `v1/providers`). */
 export const KIND_PROVIDER = "v1/provider"
 export const KIND_GIT_CREDENTIAL = "v1/git_credential"
 export const KIND_SYSTEM_PROMPT = "v1/system_prompt"
 export const KIND_SKILL = "v1/skill"
 export const KIND_APP_SETTINGS = "v1/app_settings"
-export const ALL_KINDS = [KIND_PROVIDER, KIND_GIT_CREDENTIAL, KIND_SYSTEM_PROMPT, KIND_SKILL, KIND_APP_SETTINGS] as const
+/** The runner CA (rule 40). Singleton, like app_settings. */
+export const KIND_TLS_CA = "v1/tls_ca"
+export const ALL_KINDS = [
+  KIND_PROVIDER,
+  KIND_GIT_CREDENTIAL,
+  KIND_SYSTEM_PROMPT,
+  KIND_SKILL,
+  KIND_APP_SETTINGS,
+  KIND_TLS_CA,
+] as const
 
 /** True when the value is the sentinel (trim-tolerant) — callers then treat the field as unspecified. */
 export function isDeducted(value: unknown): boolean {
@@ -97,7 +106,7 @@ export interface KindAdapter {
 /**
  * Parse the stream, classify every document by kind, validate accepted kinds — WITHOUT applying anything.
  * `accept(kind)` answers "does this surface import this kind?" (single-kind pages accept one kind;
- * Settings accepts all five). Any structural failure (syntax error, non-mapping document, an unlisted kind)
+ * Settings accepts all six). Any structural failure (syntax error, non-mapping document, an unlisted kind)
  * throws TransferAbortError so the whole import aborts with zero writes. Accepted-but-invalid documents are
  * collected per row (`document #n (kind): ...`) so the rest still applies; known-but-unaccepted kinds count
  * as skipped.
