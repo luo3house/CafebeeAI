@@ -13,14 +13,16 @@
  * written out below - two dependency surfaces instead of three, and no platform crypto assumptions.
  *
  * ENTROPY IS A HARD REQUIREMENT: a P-256 private key generated from `Math.random` is guessable, which would make
- * the CA forgeable - strictly worse than no CA at all. `randomBytes()` therefore refuses rather than degrade.
- * `react-native-runner-http` will expose `SecureRandom`; until then `crypto.getRandomValues` is the only source.
+ * the CA forgeable - strictly worse than no CA at all. `randomBytes()` therefore refuses rather than degrade; its
+ * primary source is `java.security.SecureRandom` via `packages/react-native-runner-http` (Hermes has no
+ * `crypto.getRandomValues`).
  *
  * Everything is en-US (rule 14). Field-level mistakes here surface as "invalid certificate" at TLS time, so the
  * acceptance recipe lives in `docs/runner-protocol.md` (openssl verify + x509 -text).
  */
 import { p256 } from "@noble/curves/p256"
 import { sha256 } from "@noble/hashes/sha256"
+import { secureRandomBytes } from "react-native-runner-http"
 
 /** CA lifetime (10 years) and leaf lifetime (1 year, D13). */
 export const CA_VALID_DAYS = 3650
@@ -32,22 +34,33 @@ export class NoEntropyError extends Error {
   constructor() {
     super(
       "This build has no secure random source, so certificate keys cannot be generated. " +
-        "Key generation needs the runner HTTP module (SecureRandom); nothing was created."
+        "Key generation needs react-native-runner-http (SecureRandom) - rebuild the app if it is missing. " +
+        "Nothing was created."
     )
     this.name = "NoEntropyError"
   }
 }
 
 /**
- * CSPRNG only. `crypto.getRandomValues` is the single accepted source today (the repo has no other one:
- * `uuid.ts` falls back to `Math.random`, which is fine for ids and unusable for key material).
+ * CSPRNG only. Two sources, in priority order:
+ *   1. `packages/react-native-runner-http` (`java.security.SecureRandom`) - the OS-backed source, available in any
+ *      APK that contains that module;
+ *   2. `crypto.getRandomValues` - present in some debugging setups and on future RN releases, absent on device.
+ * When neither exists this THROWS. It must never degrade to `Math.random`: a guessable P-256 scalar makes the CA
+ * forgeable, which is strictly worse than having no CA.
  */
 export function randomBytes(length: number): Uint8Array {
+  const native = secureRandomBytes(length)
+  if (native) return native
+
   const cryptoObj = (globalThis as { crypto?: { getRandomValues?: (arr: Uint8Array) => Uint8Array } }).crypto
-  if (!cryptoObj?.getRandomValues) throw new NoEntropyError()
-  const out = new Uint8Array(length)
-  cryptoObj.getRandomValues(out)
-  return out
+  if (cryptoObj?.getRandomValues) {
+    const out = new Uint8Array(length)
+    cryptoObj.getRandomValues(out)
+    return out
+  }
+
+  throw new NoEntropyError()
 }
 
 // ---------------------------------------------------------------------------------------------

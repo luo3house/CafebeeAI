@@ -19,6 +19,7 @@ import { cancelWriteConfirmationsFor } from "./toolflow"
 import { kChatStore, lastTerminalAssistantId, type ChatMessage, type Conversation } from "../core/chats"
 import { loadUiState, updateUiState, flushUiState } from "../core/ui-state"
 import { cancelConversationNotification } from "./notifications"
+import { releaseForConversation, releaseForProject } from "./runnerflow"
 
 export interface SessionEntry {
   projectId: string
@@ -208,6 +209,8 @@ export function releaseConversation(projectId: string, convId: string): void {
     cancelFormsFor(projectId, convId)
     cancelWriteConfirmationsFor(projectId, convId)
     cancelConversationNotification(convId)
+    // The conversation's remote runner environment is destroyed with it (fire-and-forget; rule 40)
+    releaseForConversation(projectId, convId)
     dropEntry(entry)
   }
 }
@@ -220,6 +223,8 @@ export function dropProjectSessions(projectId: string): void {
     cancelConversationNotification(entry.convId)
     dropEntry(entry)
   }
+  // Every environment of this project dies with it (fire-and-forget; rule 40)
+  releaseForProject(projectId)
 }
 
 // ---------------------------------------------------------------------------

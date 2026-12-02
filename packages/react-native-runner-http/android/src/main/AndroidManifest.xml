@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!--
+    No permissions of its own. INTERNET already belongs to the app manifest (the LLM client needs it), and the
+    planned HTTPS client for the runner reuses it. Kept as an explicit empty manifest so the library has its own
+    merge root, matching the other local packages.
+  -->
+</manifest>

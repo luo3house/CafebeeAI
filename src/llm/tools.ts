@@ -1,5 +1,7 @@
 /**
- * The fixed eight tools: read_file / list_files / search_files / write_file / edit_file / download_file / show_form / run_javascript.
+ * The fixed eleven tools: read_file / list_files / search_files / write_file / edit_file / download_file / show_form /
+ * run_javascript, plus the remote runner trio runner_upload / runner_exec / runner_download (rule 40; absent from the
+ * list unless the feature is enabled AND an endpoint is configured).
  * Hand-written JSON Schema (replacing the AI SDK's tool()/zodSchema()) + executors;
  * scope locked to the Project directory, the git repository internals (`.git`) are off-limits (all other hidden files/dirs are allowed;
  * app state lives outside the Project in project-meta/, so nothing else needs reserving);
@@ -29,6 +31,8 @@ import {
   requestWriteConfirmation,
   requestDownloadConfirmation,
   requestEvalConfirmation,
+  requestRunnerUploadConfirmation,
+  requestRunnerDownloadConfirmation,
   setDownloadProgress,
   clearDownloadProgress,
 } from "../state/toolflow"
@@ -36,6 +40,20 @@ import { requestEval } from "../state/evalflow"
 import { requestForm } from "../state/formflow"
 import { EVAL_LIMITS } from "./eval-doc"
 import { FORM_LIMITS, formatBytes, hasFileInputTag, utf8ByteLength } from "./form-doc"
+import { kRunnerRegistry } from "../core/runners"
+import { stageRunnerDir } from "../core/runner-client"
+import { commitDownload, dropDownloadStaging, planDownload } from "../core/runner-extract"
+import { RUNNER_LIMITS, tailOutput } from "../core/runner-protocol"
+import {
+  prepareUpload,
+  resolveTag,
+  runDownload,
+  runExec,
+  runUpload,
+  startHeartbeat,
+  stopHeartbeat,
+} from "../state/runnerflow"
+import { settings } from "../state/settings"
 
 export const MAX_READ_BYTES = 64 * 1024
 /** Pre-read caps: the content gate runs AFTER decoding, so the ceiling bounds how much a doomed read can cost. */
@@ -689,7 +707,258 @@ export function buildTools(projectId: string): ToolDef[] {
         return requestEval(ctx.toolCallId, code, ctx.signal)
       },
     },
+
+    /* ---------------------------------------------------------------- remote runner (rule 40) */
+
+    {
+      name: "runner_upload",
+      description:
+        "Upload files from the Project into the remote runner's scratch workspace. " +
+        "`project_path` is a file or directory inside the Project; it is zipped and sent to `runner_path` inside the " +
+        "workspace. Re-uploading the same `runner_path` overwrites those files but never deletes files you did not " +
+        "list - use runner_exec with `rm` for that. " +
+        "The user approves each upload before anything leaves the device (auto-approve covers it). " +
+        "Limits: 20 MB / 2000 files; exceeding a cap is an error naming the actual numbers. " +
+        "The workspace is a scratch disk, NOT a mirror of the Project: nothing is uploaded implicitly.",
+      parameters: {
+        type: "object",
+        properties: {
+          project_path: { type: "string", description: "Project-relative file or directory to upload (e.g. `.` or `src`)" },
+          runner_path: { type: "string", description: "Destination directory inside the runner workspace (e.g. `.` or `app`)" },
+          tag: { type: "string", description: "Runner tag to use (which runner to talk to). Omit when only one is configured." },
+        },
+        required: ["project_path"],
+      },
+      execute: async (args, ctx) => {
+        if (!settings.runnerEnabled) {
+          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner (experimental)\" in Settings first." }
+        }
+        const projectPath = asString(args.project_path).trim() || "."
+        const runnerPath = asString(args.runner_path).trim() || "."
+        const tag = asString(args.tag).trim()
+
+        const resolved = resolveTag(tag)
+        if (!resolved.ok || !resolved.runner) return { ok: false, error: resolved.error }
+
+        // Pack FIRST: the human approves a concrete file list, and the caps are validated locally.
+        const packed = await prepareUpload(projectId, projectPath)
+        if (!packed.ok || !packed.zipPath) return { ok: false, error: packed.error ?? "Could not prepare the upload" }
+
+        if (packed.files.length > RUNNER_LIMITS.uploadMaxFiles) {
+          return { ok: false, error: `Too many files (limit ${RUNNER_LIMITS.uploadMaxFiles}); upload a subdirectory.` }
+        }
+
+        // Heartbeat while the human decides: the runner reaps idle envs, and a pending card runs nothing (rule 40).
+        startHeartbeat(projectId, ctx.convId)
+        let approved = false
+        try {
+          approved = await requestRunnerUploadConfirmation({
+            tool: "runner_upload",
+            toolCallId: ctx.toolCallId,
+            projectId,
+            convId: ctx.convId,
+            runnerName: resolved.runner.name,
+            runnerPath,
+            files: packed.files,
+            totalBytes: packed.totalBytes,
+          })
+        } finally {
+          stopHeartbeat(projectId, ctx.convId)
+        }
+        if (!approved) {
+          await dropDownloadStaging(packed.zipPath.slice(0, packed.zipPath.lastIndexOf("/")))
+          return { ok: false, rejected: true, error: "The user rejected this upload request" }
+        }
+        if (ctx.signal?.aborted) {
+          await dropDownloadStaging(packed.zipPath.slice(0, packed.zipPath.lastIndexOf("/")))
+          return { ok: false, error: "user_cancelled: The user has interrupted this operation." }
+        }
+
+        const result = await runUpload(
+          projectId,
+          ctx.convId,
+          resolved.runner,
+          projectPath,
+          runnerPath,
+          packed.zipPath,
+          packed.files,
+          ctx.signal
+        )
+        if (!result.ok) {
+          return { ok: false, error: result.error ?? "The upload failed", ...(result.cancelled ? { cancelled: true } : {}) }
+        }
+        return {
+          ok: true,
+          runner: resolved.runner.name,
+          runner_path: runnerPath,
+          files: result.files,
+          bytes: result.bytes,
+          ...(result.note ? { note: result.note } : {}),
+        }
+      },
+    },
+
+    {
+      name: "runner_exec",
+      description:
+        "Run a shell command in the conversation's remote runner workspace - a machine with real toolchains, not the " +
+        "phone. The environment starts automatically on first use and is reused afterwards; there is no separate " +
+        "start/stop tool. Returns the exit code and the last 32 KB of output (earlier output is dropped with a " +
+        "marker). Closing the connection terminates the command, so the user stopping the turn also stops it here. " +
+        "The runner provides NO isolation and NO resource limits: a command can exhaust or disturb the whole host, so " +
+        "do not start long unbounded jobs. Commands in the same environment run one at a time (they queue). " +
+        "Timeout is clamped to 10-1800 seconds (default 300).",
+      parameters: {
+        type: "object",
+        properties: {
+          cmd: { type: "string", description: "Shell command to run, e.g. `npm run build` (executed through `/bin/sh -c`)" },
+          timeout_s: { type: "integer", description: "Timeout in seconds (clamped to 10-1800, default 300)" },
+          tag: { type: "string", description: "Runner tag to use. Omit when only one is configured." },
+        },
+        required: ["cmd"],
+      },
+      execute: async (args, ctx) => {
+        if (!settings.runnerEnabled) {
+          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner (experimental)\" in Settings first." }
+        }
+        const cmd = asString(args.cmd)
+        if (!cmd.trim()) return { ok: false, error: "Missing required argument: cmd" }
+        const timeoutSec = asInt(args.timeout_s)
+        const timeoutMs = timeoutSec ? timeoutSec * 1000 : RUNNER_LIMITS.execDefaultMs
+        const tag = asString(args.tag).trim()
+
+        const resolved = resolveTag(tag)
+        if (!resolved.ok || !resolved.runner) return { ok: false, error: resolved.error }
+
+        // No approval: exec cannot touch the Project. It CAN disturb the host - the tool description says so.
+        const result = await runExec(projectId, ctx.convId, resolved.runner, cmd, timeoutMs, () => {}, ctx.signal)
+        if (!result.ok) {
+          return {
+            ok: false,
+            error: result.error ?? "The command failed",
+            ...(result.cancelled ? { cancelled: true } : {}),
+            ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
+            ...(result.output ? { output: tailOutput(result.output) } : {}),
+          }
+        }
+        return {
+          ok: true,
+          runner: resolved.runner.name,
+          exitCode: result.exitCode ?? 0,
+          output: tailOutput(result.output ?? ""),
+          ...(result.note ? { note: result.note } : {}),
+        }
+      },
+    },
+
+    {
+      name: "runner_download",
+      description:
+        "Copy files from the runner workspace back into the Project. `runner_path` is a file or directory in the " +
+        "workspace (e.g. `dist`); `project_dir` is the Project directory that receives it (omit for the Project " +
+        "root), preserving sub-structure. The user approves the file list before anything lands in the Project " +
+        "(auto-approve covers it). Limits: 50 MB / 200 files; all files land or none do. " +
+        "Use runner_exec to inspect what exists before downloading.",
+      parameters: {
+        type: "object",
+        properties: {
+          runner_path: { type: "string", description: "File or directory inside the runner workspace (e.g. `dist`)" },
+          project_dir: { type: "string", description: "Project-relative destination directory (omit for the Project root)" },
+          tag: { type: "string", description: "Runner tag to use. Omit when only one is configured." },
+        },
+        required: ["runner_path"],
+      },
+      execute: async (args, ctx) => {
+        if (!settings.runnerEnabled) {
+          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner (experimental)\" in Settings first." }
+        }
+        const runnerPath = asString(args.runner_path).trim()
+        if (!runnerPath) return { ok: false, error: "Missing required argument: runner_path" }
+        const projectDir = asString(args.project_dir).trim()
+        const tag = asString(args.tag).trim()
+
+        const resolved = resolveTag(tag)
+        if (!resolved.ok || !resolved.runner) return { ok: false, error: resolved.error }
+
+        const fetched = await runDownload(projectId, ctx.convId, resolved.runner, runnerPath, ctx.signal)
+        if (!fetched.ok || !fetched.zipPath) {
+          return {
+            ok: false,
+            error: fetched.error ?? "The download failed",
+            ...(fetched.cancelled ? { cancelled: true } : {}),
+          }
+        }
+
+        const stagingDir = await stageRunnerDir("extract")
+        const plan = await planDownload(projectId, fetched.zipPath, projectDir, stagingDir)
+        await dropDownloadStaging(fetched.zipPath.slice(0, fetched.zipPath.lastIndexOf("/")))
+        if (!plan.ok) {
+          await dropDownloadStaging(stagingDir)
+          return { ok: false, error: plan.error ?? "The downloaded archive could not be unpacked" }
+        }
+
+        startHeartbeat(projectId, ctx.convId)
+        let approved = false
+        try {
+          approved = await requestRunnerDownloadConfirmation({
+            tool: "runner_download",
+            toolCallId: ctx.toolCallId,
+            projectId,
+            convId: ctx.convId,
+            runnerName: resolved.runner.name,
+            runnerPath,
+            stagingDir,
+            files: plan.writes.map((w) => ({
+              runnerPath: w.entryPath,
+              projectPath: w.projectPath,
+              bytes: w.bytes,
+              overwrite: w.overwrite,
+            })),
+          })
+        } finally {
+          stopHeartbeat(projectId, ctx.convId)
+        }
+        if (!approved) {
+          await dropDownloadStaging(stagingDir)
+          return { ok: false, rejected: true, error: "The user rejected this write request" }
+        }
+
+        try {
+          const written = await commitDownload(plan.writes)
+          return {
+            ok: true,
+            runner: resolved.runner.name,
+            files: written.written,
+            bytes: written.bytes,
+            ...(fetched.note ? { note: fetched.note } : {}),
+          }
+        } catch (err: any) {
+          return { ok: false, error: `Could not write the downloaded files: ${String(err?.message ?? err)}` }
+        } finally {
+          await dropDownloadStaging(stagingDir)
+        }
+      },
+    },
   ]
 
+  // Rule 40: the runner is experimental and off by default, AND offering a capability that cannot run is worse than
+  // not offering it - so the three tools stay out of the model's list until the switch is on and an endpoint exists.
+  const runnerReady = settings.runnerEnabled && kRunnerRegistry().isUsable()
+  if (!runnerReady) {
+    return tools.filter((t) => t.name !== "runner_upload" && t.name !== "runner_exec" && t.name !== "runner_download")
+  }
+  // Inject the tag/name summary into the runner tool descriptions: there is no list_runners tool, so this is how the
+  // model learns what it can ask for.
+  const tagChoices = kRunnerRegistry().tagChoices()
+  const summary = kRunnerRegistry()
+    .list()
+    .map((r) => `${r.name}${r.tags.length ? ` (${r.tags.join(", ")})` : " (no tags)"}`)
+    .join("; ")
+  const hint = ` Available runners: ${summary}.${tagChoices.length ? ` Tags: ${tagChoices.join(", ")}.` : ""}`
+  for (const tool of tools) {
+    if (tool.name === "runner_upload" || tool.name === "runner_exec" || tool.name === "runner_download") {
+      tool.description += hint
+    }
+  }
   return tools
 }
