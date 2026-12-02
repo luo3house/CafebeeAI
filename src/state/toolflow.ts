@@ -7,7 +7,7 @@
  * A pending item is the "awaiting confirmation" state itself (same shape as formflow; tool cards query the queue by toolCallId to render buttons);
  * "don't ask again in this session" and WriteToolScope were removed along with the dialog.
  * The pending union is discriminated on `tool`: write/edit/download carry path/url/overwrite, delete carries path + the frozen
- * `isDirectory` flag (drives the preview warning copy), run_javascript carries the frozen `code` snapshot.
+ * `isDirectory` flag (drives the ToolDetail approvalNote warning copy), run_javascript carries the frozen `code` snapshot.
  * Download-only transient channel: `progress` (toolCallId → bytes) is fed by the blob-util stream progress handler while a
  * download runs; in-memory display only (never persisted, cleared when the tool settles), read by the card only at Running.
  * Stop/preempt/abort wrap-up clears only this conversation's pending items (cancelWriteConfirmationsFor), leaving other parallel conversations untouched.
@@ -49,7 +49,7 @@ export interface PendingEvalConfirmation extends PendingBase {
 export interface PendingDeleteConfirmation extends PendingBase {
   tool: "delete_file"
   path: string
-  /** Frozen at request time: drives the preview warning copy (file = "This cannot be undone." / folder = recursive warning) */
+  /** Frozen at request time: drives the ToolDetail approvalNote copy (file = "This cannot be undone." / folder = recursive warning) */
   isDirectory: boolean
 }
 
@@ -98,7 +98,7 @@ export function requestWriteConfirmation(
   return requestConfirmation(req)
 }
 
-/** Same bridge as write confirmation (auto-approve governs it too); the card renders [Reject][Approve] and the preview shows the delete warning */
+/** Same bridge as write confirmation (auto-approve governs it too); the card renders [Reject][Approve] and the ToolDetail approvalNote carries the delete warning */
 export function requestDeleteConfirmation(req: Omit<PendingDeleteConfirmation, "id" | "createdAt">): Promise<boolean> {
   return requestConfirmation(req)
 }

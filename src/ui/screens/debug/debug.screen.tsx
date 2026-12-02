@@ -2,8 +2,8 @@
  * Debug page: a showcase of every tool_call card component (one row per demo: 3~4-word title cell + content cell,
  * display-only with no real function, used to check that card styling is aligned).
  * Write confirmation is now inline on the tool card (no popup); the demo covers the "pending confirmation" card form via debugWritePending:
- * buttons hook to no real action and tapping the card opens the read-only preview. delete_file rides the same debugWritePending override
- * (isDirectory drives the preview warning, content is omitted - file + folder pending rows included). The download card demos the same override shape
+ * buttons hook to no real action; a write/edit card tap opens the read-only preview, a delete card tap routes to the real ToolDetail screen
+ * (isDirectory drives the approvalNote warning, content is omitted - file + folder pending rows included). The download card demos the same override shape
  * (debugDownloadPending for the [Reject][Open][Approve] hub form; Open still shows the real "Open external URL" confirm dialog and links out,
  * and the body tap routes to the real ToolDetail screen (with the pending approval note) - display-safe; progress rides debugDownloadProgress,
  * total-less variant included; Done carries the size indicator).
