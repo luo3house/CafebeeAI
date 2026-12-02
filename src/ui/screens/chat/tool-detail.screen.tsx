@@ -1,7 +1,7 @@
 /**
- * Tool detail page: opened by tapping a tool_call card's title row (view-only snapshot; pending-confirmation write cards
- * keep their inline preview instead - that tap belongs to the approval flow; the pending download card instead routes here
- * with an approvalNote, so every download tap - pending, running or terminal - shows details on this single screen).
+ * Tool detail page: opened by tapping a tool_call card's title row (view-only snapshot; pending-confirmation write/edit cards
+ * keep their inline preview instead - that tap belongs to the approval flow; the pending delete and download cards instead route
+ * here with an approvalNote, so every delete/download tap - pending, running or terminal - shows details on this single screen).
  * Full markdown H1+H2/paragraph structure shows everything the one-line cards truncate: card indicator, persisted status + call id,
  * every input arg, output result, error.
  * Same full-screen recipe as AnswerFull/ReasoningFull: headerShown:false + own Appbar, selectable text, non-compact typography.
@@ -20,7 +20,8 @@ export interface ToolDetailParams {
   part: MessagePartToolCall
   /** The indicator text the card shows (e.g. "Done" / "3 lines" / "Pending" / "Cancelled") */
   indicator: string
-  /** Extra approval-context paragraph rendered under Indicator (pending download hub card: overwrite warning + "downloaded after approval") */
+  /** Extra approval-context paragraph rendered under Indicator (pending delete/download hub card: irreversible / overwrite warning
+   *  + "applied after approval") */
   approvalNote?: string
 }
 

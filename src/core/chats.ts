@@ -22,6 +22,7 @@ export type ToolCallKind =
   | "show_form"
   | "search_files"
   | "edit_file"
+  | "delete_file"
   | "download_file"
   | "run_javascript"
   | "list_runners"
