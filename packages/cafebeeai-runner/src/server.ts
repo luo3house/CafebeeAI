@@ -1,20 +1,25 @@
 /**
- * HTTPS server: routing, auth, body caps, SSE for `exec` (rule 40).
+ * HTTP/HTTPS server: routing, auth, body caps, SSE for `exec` (rule 40).
  *
- * Trust model, repeated here because it is the part people get wrong: this server serves a LEAF certificate signed
- * by the app's CA, and the app pins that CA's public key. Nothing here touches the OS trust store, so a self-signed
- * chain is the normal case, not a workaround.
+ * Trust model, repeated here because it is the part people get wrong: with `ssl_enable: 1` this server serves a LEAF
+ * certificate signed by the app's CA, and the app pins that CA's public key. Nothing here touches the OS trust store,
+ * so a self-signed chain is the normal case, not a workaround. With `ssl_enable: 0` there is no transport security
+ * at all - the bearer token and every uploaded byte travel in the clear. The app warns before it will use such an
+ * endpoint; this server just reports `tls: false` on `/v1/health` so the mismatch is visible.
  *
  * Two protocol invariants live in this file:
  * 1. **A dropped connection kills the command.** `exec` starts a response watcher; when the socket closes the env
  *    manager is told to kill the process group. That is how the app implements stop/preempt.
  * 2. **Errors are JSON with a code**, never a bare status, so the app can map them to the taxonomy the model sees.
  */
-import { createServer, type IncomingMessage, type ServerResponse } from "node:https"
-import type { Server } from "node:https"
+import { createServer as createHttpServer } from "node:http"
+import type { IncomingMessage, ServerResponse } from "node:http"
+import { createServer as createHttpsServer } from "node:https"
+import type { Server as NetServer } from "node:net"
 import { readFile } from "node:fs/promises"
 import { hostname } from "node:os"
 import { timingSafeEqual } from "node:crypto"
+import { version as RUNNER_VERSION } from "../package.json"
 import { EnvManager } from "./env.js"
 import { RunnerError, toRunnerError } from "./errors.js"
 import type { RunnerConfig } from "./config.js"
@@ -22,7 +27,6 @@ import { extractInto, archiveOf } from "./zip.js"
 import { safeJoin } from "./paths.js"
 import {
   LIMITS,
-  PROTOCOL_VERSION,
   type CreateEnvResponse,
   type DownloadRequest,
   type ErrorResponse,
@@ -31,8 +35,6 @@ import {
   type ReleaseResponse,
   type UploadResponse,
 } from "./protocol.js"
-
-const VERSION = "0.1.0"
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body)
@@ -94,40 +96,53 @@ function tokenMatches(given: string, expected: string): boolean {
 }
 
 export interface RunningServer {
-  server: Server
+  /** Typed as the shared `net.Server` base: this is an HTTP or an HTTPS server depending on `ssl_enable`. */
+  server: NetServer
   envs: EnvManager
   close: () => Promise<void>
 }
 
 export async function startServer(config: RunnerConfig): Promise<RunningServer> {
-  const [cert, key] = await Promise.all([readFile(config.certPath, "utf8"), readFile(config.keyPath, "utf8")])
-
   const envs = new EnvManager({
     workspaceRoot: config.workspaceRoot,
-    templates: config.templates,
     idleTtlMs: config.idleTtlMs,
     maxEnvs: config.maxEnvs,
+    beforeScript: config.beforeScript,
   })
   envs.start()
 
-  const server = createServer(
-    {
-      cert,
-      key,
-      // The leaf is signed by an app-owned CA, so accept TLS 1.2+ and let the app decide whether to trust the chain.
-      minVersion: "TLSv1.2",
-      requestTimeout: 0,
-      headersTimeout: 0,
-      keepAliveTimeout: 72_000,
-    },
-    (req, res) => {
-      void handle(req, res, envs, config).catch((err) => fail(res, err))
-    }
-  )
+  const handler = (req: IncomingMessage, res: ServerResponse) => {
+    void handle(req, res, envs, config).catch((err) => fail(res, err))
+  }
+
+  // Shared socket/streaming settings. `requestTimeout`/`headersTimeout` are 0 because an exec stream is legitimately
+  // silent for minutes while a build runs; the app owns no flow-level timeout (rule 6).
+  const socketOptions = {
+    requestTimeout: 0,
+    headersTimeout: 0,
+    keepAliveTimeout: 72_000,
+  }
+
+  let server: NetServer
+  if (config.sslEnabled && config.sslCrtPath && config.sslKeyPath) {
+    const [cert, key] = await Promise.all([readFile(config.sslCrtPath, "utf8"), readFile(config.sslKeyPath, "utf8")])
+    server = createHttpsServer(
+      {
+        cert,
+        key,
+        // The leaf is signed by an app-owned CA, so accept TLS 1.2+ and let the app decide whether to trust the chain.
+        minVersion: "TLSv1.2",
+        ...socketOptions,
+      },
+      handler
+    )
+  } else {
+    server = createHttpServer(socketOptions, handler)
+  }
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject)
-    server.listen(config.port, config.host, () => {
+    server.listen(config.listenPort, config.listenHost, () => {
       server.off("error", reject)
       resolve()
     })
@@ -148,14 +163,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, envs: EnvManage
   const path = url.pathname.replace(/\/+$/, "") || "/"
 
   // Health is the ONE unauthenticated route: the app calls it before it has any reason to send a token, and it
-  // leaks only protocol/version/template names.
+  // leaks only the version, the host name and two booleans.
   if (req.method === "GET" && path === "/v1/health") {
     const body: HealthResponse = {
-      protocol: PROTOCOL_VERSION,
-      version: VERSION,
-      templates: envs.templates,
+      version: RUNNER_VERSION,
       host: hostname(),
       uptimeSec: envs.uptimeSec,
+      tls: config.sslEnabled,
+      before_script: envs.hasBeforeScript,
     }
     json(res, 200, body)
     return
@@ -165,17 +180,10 @@ async function handle(req: IncomingMessage, res: ServerResponse, envs: EnvManage
     throw new RunnerError("auth_failed", "The runner rejected the access token.")
   }
 
+  // No request body: an environment is an empty workspace, there is nothing to specify.
   if (req.method === "POST" && path === "/v1/envs") {
-    const body = await readJson<{ template?: unknown }>(req)
-    if (typeof body.template !== "string" || !body.template.trim()) {
-      throw new RunnerError("bad_request", 'Missing required field: "template"')
-    }
-    const created = await envs.create(body.template.trim())
-    const payload: CreateEnvResponse = {
-      env_id: created.id,
-      template: body.template.trim(),
-      prescriptMs: created.prescriptMs,
-    }
+    const created = await envs.create()
+    const payload: CreateEnvResponse = { env_id: created.id }
     json(res, 200, payload)
     return
   }

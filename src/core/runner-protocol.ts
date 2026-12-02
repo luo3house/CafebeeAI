@@ -5,12 +5,14 @@
  * shapes, changed together in one commit. There is no shared source because Metro cannot import across packages.
  * The human-readable spec is `docs/runner-protocol.md`.
  *
- * Trust: HTTPS with a leaf signed by the app-owned CA; the native client pins that CA's PUBLIC KEY, so the platform
- * trust store is irrelevant here and the LLM's XHR keeps its own (rule 40).
+ * Trust: HTTP or HTTPS. With HTTPS the native client pins the app-owned CA's PUBLIC KEY, so the platform trust store
+ * is irrelevant there and the LLM's XHR keeps its own. With HTTP there is no transport security at all, and the app
+ * says so before an endpoint is saved that way.
+ *
+ * There is NO protocol-version handshake any more: `/v1/health` reports the runner package's own `version`, which is
+ * display-only. The rule that replaces it: **the app and the runner must come from the same commit.**
  */
-
-/** Bumped on a breaking change; `/v1/health` reports it and a mismatch is a hard failure. */
-export const RUNNER_PROTOCOL_VERSION = 1
+import { base64ToBytes } from "./base64"
 
 /** Hard limits. Exceeding any of them fails loudly - nothing is silently truncated. */
 export const RUNNER_LIMITS = {
@@ -28,7 +30,6 @@ export const RUNNER_LIMITS = {
 /** Error codes shared with the runner (en-US, model-facing). */
 export type RunnerErrorCode =
   | "auth_failed"
-  | "protocol_mismatch"
   | "net_unreachable"
   | "tls_untrusted"
   | "env_gone"
@@ -37,9 +38,9 @@ export type RunnerErrorCode =
   | "upload_too_large"
   | "download_too_large"
   | "zip_bomb"
-  | "prescript_failed"
-  | "template_missing"
   | "runner_busy"
+  /** App-side only: the requested `runner_id` matches no registry entry. */
+  | "runner_missing"
   | "invalid_path"
   | "bad_request"
   | "internal"
@@ -52,11 +53,14 @@ export type RunnerExecEvent =
   | { t: "error"; code: RunnerErrorCode; message: string }
 
 export interface RunnerHealth {
-  protocol: number
+  /** The runner package's own version. Display only - nothing branches on it. */
   version: string
-  templates: string[]
   host: string
   uptimeSec: number
+  /** Whether the runner is serving TLS; a mismatch with the URL scheme is worth reporting, not failing. */
+  tls: boolean
+  /** Whether the runner prepends its own setup lines to every command (content is never exposed). */
+  before_script: boolean
 }
 
 /**
@@ -111,27 +115,30 @@ export class RunnerSseReader {
   }
 }
 
-/** Decode the base64 stdout/stderr payloads the runner sends (binary-safe on the wire). */
+/**
+ * Decode the base64 stdout/stderr payloads the runner sends (binary-safe on the wire).
+ *
+ * Uses the repo's own codec on purpose: Hermes' `atob` availability has shifted between RN releases, and a bare
+ * `atob` here fails SILENTLY (every chunk would decode as an empty string, with no error) on a build that lacks it.
+ * The UTF-8 half is inline for the same reason `runner-tls.ts` keeps its own pair: there is no `TextDecoder`, and
+ * importing that module here would drag the whole certificate stack into every consumer of this file.
+ */
 export function decodeExecChunk(b64: string): string {
-  try {
-    const binary = atob(b64)
-    // The runner sends UTF-8 bytes; rebuild the string so multi-byte characters survive a chunk boundary.
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-    let out = ""
-    for (let i = 0; i < bytes.length; ) {
-      const b0 = bytes[i++]
-      let cp: number
-      if (b0 < 0x80) cp = b0
-      else if ((b0 & 0xe0) === 0xc0) cp = ((b0 & 0x1f) << 6) | (bytes[i++] & 0x3f)
-      else if ((b0 & 0xf0) === 0xe0) cp = ((b0 & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f)
-      else cp = ((b0 & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f)
-      out += String.fromCodePoint(cp)
-    }
-    return out
-  } catch {
-    return ""
+  const bytes = base64ToBytes(b64)
+  if (bytes.length === 0) return ""
+  let out = ""
+  for (let i = 0; i < bytes.length; ) {
+    const b0 = bytes[i++] as number
+    let cp: number
+    if (b0 < 0x80) cp = b0
+    else if ((b0 & 0xe0) === 0xc0) cp = ((b0 & 0x1f) << 6) | ((bytes[i++] as number) & 0x3f)
+    else if ((b0 & 0xf0) === 0xe0) cp = ((b0 & 0x0f) << 12) | (((bytes[i++] as number) & 0x3f) << 6) | ((bytes[i++] as number) & 0x3f)
+    else cp = ((b0 & 0x07) << 18) | (((bytes[i++] as number) & 0x3f) << 12) | (((bytes[i++] as number) & 0x3f) << 6) | ((bytes[i++] as number) & 0x3f)
+    // A chunk boundary can split a multi-byte sequence; skip the malformed remainder instead of throwing.
+    if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff) break
+    out += String.fromCodePoint(cp)
   }
+  return out
 }
 
 /** Keep the END of the output: that is where a failure is (rule 40, same policy as the old build log tail). */

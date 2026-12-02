@@ -3,8 +3,8 @@
  *
  * Format (breaking change 2026-11-24 — files exported by rule 30's old `v1/providers` format are rejected with
  * an explicit unknown-kind error, no alias import): `---`-separated YAML documents, each `{ kind, spec }` with
- * snake_case spec keys. Six kinds are live: `v1/provider`, `v1/git_credential`, `v1/system_prompt`,
- * `v1/skill`, `v1/app_settings`, `v1/tls_ca` (the runner CA, rule 40).
+ * snake_case spec keys. Seven kinds are live: `v1/provider`, `v1/git_credential`, `v1/system_prompt`,
+ * `v1/skill`, `v1/app_settings`, `v1/tls_ca`, `v1/runner` (the last two are rule 40's runner configuration).
  *
  * Secret handling: export REPLACES each secret value with the sentinel string `-- DEDUCTED --` unless the export
  * dialog's "Include secrets" checkbox opts in. Import semantics for secret fields are uniform:
@@ -16,10 +16,10 @@
  * (`document #n (v1/kind): message`); documents of a known-but-unaccepted kind count as `skipped` (the kind-routed
  * page applies only its own kinds; Settings' "Import data" accepts all of them).
  *
- * This module holds only the envelope, the sentinel, staging/reading and the router. The six kind modules
- * (providers-transfer / git-cred-transfer / prompts-transfer / skills-transfer / app-settings / runner-tls-transfer) import these
- * primitives and export a self-validating `apply(raw)` thunk with no back-reference into this file. The registry
- * (src/core/transfer-registry.ts) assembles them and owns the stream renderers.
+ * This module holds only the envelope, the sentinel, staging/reading and the router. The seven kind modules
+ * (providers-transfer / git-cred-transfer / prompts-transfer / skills-transfer / app-settings / runner-tls-transfer /
+ * runners-transfer) import these primitives and export a self-validating `apply(raw)` thunk with no back-reference
+ * into this file. The registry (src/core/transfer-registry.ts) assembles them and owns the stream renderers.
  */
 import YAML from "yaml"
 import ReactNativeBlobUtil from "react-native-blob-util"
@@ -37,6 +37,8 @@ export const KIND_SKILL = "v1/skill"
 export const KIND_APP_SETTINGS = "v1/app_settings"
 /** The runner CA (rule 40). Singleton, like app_settings. */
 export const KIND_TLS_CA = "v1/tls_ca"
+/** Runner registry entries (rule 40). The token is a secret (sentinel unless "Include secrets"). */
+export const KIND_RUNNER = "v1/runner"
 export const ALL_KINDS = [
   KIND_PROVIDER,
   KIND_GIT_CREDENTIAL,
@@ -44,6 +46,7 @@ export const ALL_KINDS = [
   KIND_SKILL,
   KIND_APP_SETTINGS,
   KIND_TLS_CA,
+  KIND_RUNNER,
 ] as const
 
 /** True when the value is the sentinel (trim-tolerant) — callers then treat the field as unspecified. */
@@ -106,7 +109,7 @@ export interface KindAdapter {
 /**
  * Parse the stream, classify every document by kind, validate accepted kinds — WITHOUT applying anything.
  * `accept(kind)` answers "does this surface import this kind?" (single-kind pages accept one kind;
- * Settings accepts all six). Any structural failure (syntax error, non-mapping document, an unlisted kind)
+ * Settings accepts all seven). Any structural failure (syntax error, non-mapping document, an unlisted kind)
  * throws TransferAbortError so the whole import aborts with zero writes. Accepted-but-invalid documents are
  * collected per row (`document #n (kind): ...`) so the rest still applies; known-but-unaccepted kinds count
  * as skipped.

@@ -1,14 +1,18 @@
 /**
- * JS facade over the RunnerHttp native module: OS entropy + a CA-pinned HTTPS transport for the remote runner.
+ * JS facade over the RunnerHttp native module: OS entropy + the transport for the remote runner (both schemes).
  *
- * Two surfaces:
+ * Three surfaces:
  *  - `secureRandomBytes(n)` - synchronous, `null` when unavailable (never a zeroed buffer).
  *  - `runnerRequest(...)` - one request, resolved through events. `text` chunks feed SSE parsing (the line-tail
  *    parser lives here so both the LLM client and this one keep the same shape); `responsePath` makes the body stream
  *    straight to a file; `cancel()` closes the socket, which the runner interprets as "kill the command".
+ *  - `isSecureRandomAvailable()`.
  *
  * Everything degrades to a typed failure when the native module is absent (old APK / JS-only reload) instead of
  * throwing at import time, so the app still boots.
+ *
+ * The CA crosses the bridge as **base64 DER** (`MII...`), never PEM: the JS side already produced the DER bytes, and
+ * skipping the armor removes a parsing step that could disagree with the native side.
  */
 import { DeviceEventEmitter } from 'react-native'
 import { NativeRunnerHttp, RUNNER_HTTP_EVENT } from './NativeRunnerHttp'
@@ -61,8 +65,11 @@ export function secureRandomBytes(length: number): Uint8Array | null {
 export interface RunnerRequestInit {
   method: 'GET' | 'POST'
   url: string
-  /** The app-owned CA certificate (PEM). The client trusts ONLY this anchor. */
-  caPem: string
+  /**
+   * The app-owned CA certificate as base64 DER. Present = pin this CA (HTTPS). Absent = no pinning, which is only
+   * legal for an explicit `http://` endpoint (the native side refuses an unpinned https URL).
+   */
+  caDer?: string
   headers?: Record<string, string>
   /** Inline text body (JSON requests) */
   body?: string
@@ -90,7 +97,7 @@ let requestSeq = 0
  * One request. Never rejects: a transport failure comes back as `errorCode` so the caller maps it onto the shared
  * taxonomy instead of untangling an exception.
  *
- * `signal` abort → `cancel()` → socket closed → the runner kills that command's process group (rule 40).
+ * `signal` abort -> `cancel()` -> socket closed -> the runner kills that command's process group (rule 40).
  */
 export function runnerRequest(init: RunnerRequestInit, signal?: AbortSignal): Promise<RunnerResponse> {
   return new Promise<RunnerResponse>((resolve) => {
@@ -150,7 +157,7 @@ export function runnerRequest(init: RunnerRequestInit, signal?: AbortSignal): Pr
           id,
           method: init.method,
           url: init.url,
-          caPem: init.caPem,
+          caDer: init.caDer,
           headers: init.headers ?? {},
           body: init.body,
           bodyContentType: init.bodyContentType,

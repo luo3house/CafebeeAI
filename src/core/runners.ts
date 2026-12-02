@@ -1,15 +1,16 @@
 /**
  * Remote runner registry (rule 40): app-level configuration for the remote-runner feature.
  *
- * Non-secret metadata lives in `<appRoot>/runners.json` (`{ kind: "v1/runners", items }`, atomic writes);
- * the bearer token lives in EncryptedStorage under `v1_runner_{id}_secret` - the same rule 29 contract as
- * provider keys and git credentials, i.e. never in the sandbox file system and never in an export unless the
- * transfer kind opts in.
+ * Non-secret metadata lives in `<appRoot>/runners.json` (`{ kind: "v1/runners", items }`, atomic writes); the bearer
+ * token lives in EncryptedStorage under `v1_runner_{id}_secret` - the same rule 29 contract as provider keys and git
+ * credentials, i.e. never in the sandbox file system and never in an export unless the transfer kind opts in.
  *
- * Tags are an APP-SIDE concept (deliberate): the model asks for a tag, this registry matches it (case-insensitive
- * exact match, the FIRST entry in the user's own order wins) and only `{ template }` is ever sent to the runner -
- * the runner does not understand tags at all. `items` order is therefore user-significant: nothing here sorts
- * the list (no localeCompare), unlike the provider/model lists.
+ * **The model addresses a runner by its registry id, not by a tag.** Tags are descriptive metadata the model reads
+ * (through `list_runners`) and reasons about itself; nothing in this app routes on them. That is why `items` order
+ * has no functional meaning any more - it is display order, and there is no move up/down.
+ *
+ * Transport: both `http://` and `https://` are accepted. HTTPS is the intended path (the app pins its own CA); HTTP
+ * trades transport security away and the form says so, because the token and every uploaded byte travel in the clear.
  *
  * Everything is en-US (rule 14); the module holds no UI.
  */
@@ -21,17 +22,14 @@ import { uuid32 } from "./uuid"
 export interface RunnerRecord {
   id: string
   name: string
-  /** Base URL including the scheme, e.g. `https://10.0.0.5:8787` (no trailing slash is stored) */
+  /** Base URL including the scheme, e.g. `https://10.0.0.5:8787` or `http://10.0.0.5:8787` (no trailing slash) */
   baseUrl: string
-  /** App-side capability tags; the runner never sees them */
+  /** Descriptive capability tags; the runner never sees them and the app never routes on them */
   tags: string[]
-  /** Environment template name handed to the runner on start (the runner owns what it means) */
-  template: string
   createdAt: number
 }
 
 export const RUNNER_NAME_MAX = 48
-export const RUNNER_TEMPLATE_MAX = 48
 export const RUNNER_TAG_MAX = 24
 export const RUNNER_TAGS_MAX = 12
 
@@ -43,6 +41,10 @@ function secretKey(id: string): string {
   return `v1_runner_${id}_secret`
 }
 
+/**
+ * Tolerance rule: missing fields are fine, unknown fields are ignored. A record written by an older version still
+ * carried `template`; requiring it here (or rejecting the record for having it) would silently empty the user's list.
+ */
 function validRecord(value: unknown): value is RunnerRecord {
   const r = value as RunnerRecord
   return (
@@ -50,7 +52,6 @@ function validRecord(value: unknown): value is RunnerRecord {
     typeof r.id === "string" &&
     typeof r.name === "string" &&
     typeof r.baseUrl === "string" &&
-    typeof r.template === "string" &&
     Array.isArray(r.tags) &&
     r.tags.every((t) => typeof t === "string")
   )
@@ -77,42 +78,36 @@ export function tagsToText(tags: string[]): string {
   return tags.join(", ")
 }
 
+/** True when the URL is https (the only scheme that gets CA pinning). */
+export function isSecureUrl(baseUrl: string): boolean {
+  return /^https:\/\//i.test(baseUrl.trim())
+}
+
 export interface RunnerInput {
   name: string
   baseUrl: string
   tags: string[]
-  template: string
 }
 
 export type RunnerValidation = { ok: true; value: RunnerInput } | { ok: false; message: string }
 
 /**
- * Field validation shared by the form and (later) the YAML import. `https://` is required on purpose: the only
- * trust path for runner traffic is the pinned-CA client, so a plain-http endpoint would silently drop transport
- * security (rule 40).
+ * Field validation shared by the form and the YAML import. Both schemes are accepted now; `https://` is what the
+ * form recommends (and the only one that gets a pinned CA), while `http://` is a deliberate downgrade the user is
+ * warned about rather than blocked from.
  */
-export function validateRunnerInput(raw: {
-  name?: string
-  baseUrl?: string
-  tags?: string[] | string
-  template?: string
-}): RunnerValidation {
+export function validateRunnerInput(raw: { name?: string; baseUrl?: string; tags?: string[] | string }): RunnerValidation {
   const name = (raw.name ?? "").trim()
   const baseUrl = (raw.baseUrl ?? "").trim().replace(/\/+$/, "")
-  const template = (raw.template ?? "").trim()
   const tags = normalizeTags(Array.isArray(raw.tags) ? raw.tags : parseTags(raw.tags ?? ""))
 
   if (!name) return { ok: false, message: "Name cannot be empty." }
   if (name.length > RUNNER_NAME_MAX) return { ok: false, message: `Name is too long (max ${RUNNER_NAME_MAX} characters).` }
   if (!baseUrl) return { ok: false, message: "Base URL cannot be empty." }
-  if (!/^https:\/\/[^\s/]+/i.test(baseUrl)) {
-    return { ok: false, message: "Base URL must start with https:// (the runner is reached over TLS only)." }
+  if (!/^https?:\/\/[^\s/]+/i.test(baseUrl)) {
+    return { ok: false, message: "Base URL must start with http:// or https://." }
   }
   if (/\s/.test(baseUrl)) return { ok: false, message: "Base URL cannot contain spaces." }
-  if (!template) return { ok: false, message: "Template cannot be empty." }
-  if (template.length > RUNNER_TEMPLATE_MAX) {
-    return { ok: false, message: `Template is too long (max ${RUNNER_TEMPLATE_MAX} characters).` }
-  }
   if (tags.length > RUNNER_TAGS_MAX) return { ok: false, message: `Too many tags (max ${RUNNER_TAGS_MAX}).` }
   for (const tag of tags) {
     if (tag.length > RUNNER_TAG_MAX) {
@@ -122,8 +117,10 @@ export function validateRunnerInput(raw: {
       return { ok: false, message: `Tag "${tag}" may only contain letters, digits, dot, dash and underscore.` }
     }
   }
-  return { ok: true, value: { name, baseUrl, tags, template } }
+  return { ok: true, value: { name, baseUrl, tags } }
 }
+
+export type RunnerLookup = { ok: true; runner: RunnerRecord } | { ok: false; error: string }
 
 class RunnerRegistry {
   private items: RunnerRecord[] = []
@@ -136,7 +133,13 @@ class RunnerRegistry {
       if (!(await exists(storePath()))) return
       const doc = JSON.parse(await readText(storePath())) as { items?: unknown }
       const list = Array.isArray(doc?.items) ? doc.items : []
-      this.items = list.filter(validRecord)
+      this.items = list.filter(validRecord).map(({ id, name, baseUrl, tags, createdAt }) => ({
+        id,
+        name,
+        baseUrl,
+        tags: [...tags],
+        createdAt: typeof createdAt === "number" ? createdAt : 0,
+      }))
     } catch {
       this.items = []
     }
@@ -150,7 +153,7 @@ class RunnerRegistry {
     await atomicWriteText(storePath(), JSON.stringify({ kind: "v1/runners", items: this.items }, null, 2))
   }
 
-  /** Registry order is user order (tag matching depends on it). */
+  /** Display order (insertion order). Nothing routes on it. */
   list(): RunnerRecord[] {
     return this.items
   }
@@ -165,7 +168,6 @@ class RunnerRegistry {
       name: input.name,
       baseUrl: input.baseUrl,
       tags: input.tags,
-      template: input.template,
       createdAt: Date.now(),
     }
     this.items = [...this.items, record]
@@ -174,9 +176,23 @@ class RunnerRegistry {
     return record
   }
 
+  /** Import path: keeps the given id so a `runner_id` written down elsewhere survives a round-trip. */
+  async createWithId(id: string, input: RunnerInput): Promise<RunnerRecord> {
+    const record: RunnerRecord = {
+      id,
+      name: input.name,
+      baseUrl: input.baseUrl,
+      tags: input.tags,
+      createdAt: Date.now(),
+    }
+    this.items = [...this.items, record]
+    await this.persist()
+    return record
+  }
+
   /**
-   * `token === null` explicitly clears the stored token (the "no token" case); `undefined` leaves it untouched
-   * (the form shows a masked placeholder, so an untouched field must not wipe the secret).
+   * `token === null` explicitly clears the stored token (the "no token" case); `undefined` leaves it untouched (the
+   * form shows a masked placeholder, so an untouched field must not wipe the secret).
    */
   async update(id: string, input: RunnerInput, token?: string | null): Promise<void> {
     const idx = this.items.findIndex((r) => r.id === id)
@@ -188,18 +204,6 @@ class RunnerRegistry {
     await this.persist()
     if (token === null) await this.removeToken(id)
     else if (token !== undefined && token.trim()) await EncryptedStorage.setItem(secretKey(id), token.trim())
-  }
-
-  /** Moving an entry in the registry changes which one wins a tag match. */
-  async move(id: string, direction: -1 | 1): Promise<void> {
-    const idx = this.items.findIndex((r) => r.id === id)
-    const target = idx + direction
-    if (idx < 0 || target < 0 || target >= this.items.length) return
-    const items = [...this.items]
-    const [record] = items.splice(idx, 1)
-    items.splice(target, 0, record)
-    this.items = items
-    await this.persist()
   }
 
   async remove(id: string): Promise<void> {
@@ -224,17 +228,62 @@ class RunnerRegistry {
     }
   }
 
-  /**
-   * Tag -> record, app-side only. Case-insensitive exact match; the first entry in registry order wins.
-   * Returns null when nothing matches (the caller turns that into a hard failure listing `tagChoices()`).
-   */
-  resolveByTag(tag: string): RunnerRecord | null {
-    const needle = tag.trim().toLowerCase()
-    if (!needle) return null
-    return this.items.find((r) => r.tags.some((t) => t.toLowerCase() === needle)) ?? null
+  /** Write just the secret half (the import path, which creates/updates metadata separately). */
+  async setToken(id: string, token: string): Promise<void> {
+    const value = token.trim()
+    if (!value) return
+    try {
+      await EncryptedStorage.setItem(secretKey(id), value)
+    } catch {
+      // Best effort: a failed secret write leaves the entry without a token, which the user can fix in the form.
+    }
   }
 
-  /** Every declared tag, deduped and sorted for stable copy (tool descriptions / error text). */
+  /** True when the feature can offer its tools: at least one endpoint is configured (rule 40). */
+  isUsable(): boolean {
+    return this.items.length > 0
+  }
+
+  /**
+   * Resolve the model-supplied id (tool argument). Exact match first; when that misses, a UNIQUE PREFIX of at least
+   * 4 characters is accepted, because a model copying a 32-character id occasionally truncates it and a hard failure
+   * there would cost the whole turn. Ambiguity is never resolved silently - it reports the candidates instead.
+   *
+   * An empty id means "the only one": with exactly one endpoint configured that is unambiguous and worth accepting
+   * (the tool descriptions promise it); with several it is a hard failure telling the model to choose.
+   */
+  resolve(id: string): RunnerLookup {
+    const items = this.items
+    if (items.length === 0) {
+      return { ok: false, error: "No runner is configured. Add one in Settings > Remote runner > Runner Management." }
+    }
+    const needle = id.trim()
+    if (!needle) {
+      if (items.length === 1) return { ok: true, runner: items[0] }
+      const names = items.map((r) => `${r.name} (${r.id})`).join(", ")
+      return {
+        ok: false,
+        error: `No runner_id was given and more than one runner is configured. Call list_runners, then pass runner_id. Available: ${names}`,
+      }
+    }
+
+    const exact = items.find((r) => r.id === needle)
+    if (exact) return { ok: true, runner: exact }
+
+    const lower = needle.toLowerCase()
+    if (lower.length < 4) {
+      return { ok: false, error: `Unknown runner id "${needle}". Call list_runners for the current list.` }
+    }
+    const prefixed = items.filter((r) => r.id.toLowerCase().startsWith(lower))
+    if (prefixed.length === 1) return { ok: true, runner: prefixed[0] }
+    if (prefixed.length > 1) {
+      const names = prefixed.map((r) => `${r.name} (${r.id})`).join(", ")
+      return { ok: false, error: `runner_id "${needle}" is ambiguous. Candidates: ${names}` }
+    }
+    return { ok: false, error: `Unknown runner id "${needle}". Call list_runners for the current list.` }
+  }
+
+  /** Every declared tag, deduped and sorted - display/import convenience only, nothing routes on it. */
   tagChoices(): string[] {
     const seen = new Map<string, string>()
     for (const record of this.items) {
@@ -244,11 +293,6 @@ class RunnerRegistry {
       }
     }
     return [...seen.values()].sort((a, b) => a.localeCompare(b))
-  }
-
-  /** True when the feature can offer its tools: enabled AND at least one endpoint configured (rule 40). */
-  isUsable(): boolean {
-    return this.items.length > 0
   }
 }
 

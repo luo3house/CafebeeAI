@@ -1,7 +1,7 @@
 # CafebeeAI runner protocol (v1)
 
-Wire spec for the **remote runner**: a temporary workbench on a machine the user owns, which the app drives over HTTPS.
-Mirrored in code by two hand-synchronized files - change all three together:
+Wire spec for the **remote runner**: a temporary workbench on a machine the user owns, which the app drives over
+HTTP or HTTPS. Mirrored in code by two hand-synchronized files - change all three together:
 
 | File | Side |
 |---|---|
@@ -13,16 +13,33 @@ There is no shared source file because Metro cannot import across packages.
 
 ## Trust model
 
-The runner serves a **leaf certificate signed by an app-owned CA**. The app's native HTTP client (`packages/react-native-runner-http`, OkHttp) trusts **only that CA's public key**:
+Two transports, chosen by the runner's own `ssl_enable`:
 
-- Nothing is installed into either trust store (no `network_security_config`, no CA on the phone).
-- The app's LLM traffic keeps the **system** trust store, so this feature opens no global MITM surface.
-- **SAN is not validated.** The leaf carries an IP SAN, but a runner's address legitimately changes; identity is the
-  CA signature. The app only warns on a mismatch.
+| `ssl_enable` | Transport | What it means |
+|---|---|---|
+| `1` (default) | HTTPS | The runner serves a **leaf certificate signed by an app-owned CA**. The app's native client (`packages/react-native-runner-http`, OkHttp) trusts **only that CA's public key**. |
+| `0` | HTTP | **No transport security.** The bearer token, every uploaded source file and every downloaded artifact travel in the clear. Only for a network the user actually trusts. |
+
+- With HTTPS, nothing is installed into either trust store (no `network_security_config`, no CA on the phone), and the
+  app's LLM traffic keeps the **system** trust store - so the pinning path opens no global MITM surface.
+- With HTTP there is nothing to pin. The app warns on the runner form before such an endpoint is saved, and
+  `/v1/health` reports `tls: false` so a scheme/TLS mismatch is visible instead of looking like a broken handshake.
+- **SAN is not validated** on the pinned path. The leaf carries an IP SAN, but a runner's address legitimately
+  changes; identity is the CA signature. The UI only warns on a mismatch.
 - A leaf is valid for **365 days** (max 825); the CA for **10 years**. Re-issuing a leaf also covers an IP change.
 - Re-generating the CA invalidates every leaf ever signed. Old leaf records are marked invalid, never deleted.
 
 The CA private key never leaves the device. The runner holds only one leaf's cert + key.
+
+## Version reporting (no handshake)
+
+`/v1/health` reports the runner package's own `version`. It is **informational only** - nothing branches on it, and
+there is no protocol-version field any more. The rule that replaces the old gate:
+
+> **The app and the runner must come from the same commit.**
+
+An old app against a new runner (or the reverse) surfaces as missing fields rather than a clean version error. That is
+an accepted trade-off for a single-tenant, self-hosted tool with no released third-party clients.
 
 ## Authentication
 
@@ -39,27 +56,27 @@ The token is a single shared secret per endpoint (single-tenant, self-hosted by 
 ### `GET /v1/health` - unauthenticated
 
 ```json
-{ "protocol": 1, "version": "0.1.0", "templates": ["node20"], "host": "box", "uptimeSec": 42 }
+{ "version": "0.1.0", "host": "box", "uptimeSec": 42, "tls": true, "before_script": true }
 ```
 
-`protocol` is the version gate: a value other than `1` is a **hard failure** (`protocol_mismatch`), never a
-best-effort parse. `templates` is the list of names `POST /v1/envs` accepts.
+`tls` mirrors the runner's `ssl_enable`; `before_script` says whether the host configured setup lines (the content is
+never exposed). Neither is used for routing - both are facts for the UI.
 
 ### `POST /v1/envs`
 
-```json
-{ "template": "node20" }
-```
+**No request body.** An environment is an empty workspace; there is nothing to specify.
 
-→ `200 { "env_id": "…", "template": "node20", "prescriptMs": 1203 }`
+→ `200 { "env_id": "…" }`
 
-Runs the template's prescript once in a fresh workspace. A non-zero prescript exit **fails creation**
-(`prescript_failed`, message carries the output tail). Unknown template = `template_missing` listing what exists.
-At capacity (`maxEnvs`) the least-recently-used **idle** environment is evicted; if every environment is busy it is
+There are **no templates and no prescript**. Whatever the workspace needs, the model installs itself with `runner_exec`.
+Host-level toolchain selection belongs to `before_script` (see below), which is configuration rather than a per-
+environment step.
+
+At capacity (`max_envs`) the least-recently-used **idle** environment is evicted; if every environment is busy it is
 `runner_busy`.
 
-> Tags are an **app-side** concept. The app matches a tag to a registry entry and sends only `{ template }`.
-> The runner never sees tags.
+> Tags are an **app-side** concept and purely descriptive: the model reads them through its own `list_runners` tool and
+> decides which endpoint to use. The runner never sees tags, and the app never routes on them.
 
 ### `POST /v1/envs/:id/upload?path=<dir>`
 
@@ -103,6 +120,23 @@ Hard semantics:
    this is stated rather than papered over.
 5. No flow-level timeout exists anywhere: the request owns `timeout_ms`, the app owns nothing (rule 6).
 
+#### `before_script`
+
+The host may configure `before_script: string[]`. Every command is then run as one `/bin/sh -c` script:
+
+```sh
+set -e
+<before_script lines>
+<the model's command>
+```
+
+- It runs on **every** command, so it is for cheap, idempotent setup (`export PATH=...`, `nvm use 20`) - never
+  `npm install`.
+- **`set -e` is the contract**: a failing setup line means the model's command never runs, and that line's exit status
+  is what comes back. No special error code exists for it.
+- The setup output is **not silenced**: it reaches the model and the human, so a setup failure stays diagnosable.
+- The lines are shell code, not data - no quoting or path resolution is applied.
+
 ### `POST /v1/envs/:id/download`
 
 ```json
@@ -119,30 +153,31 @@ preserves sub-structure. Caps: **50 MB** / **200 files**.
 → `200 { "released": true }`
 
 **Idempotent**: releasing an environment that already expired is success, not 404. The app calls this on an explicit
-UI reset, on conversation deletion and on project deletion. It is NOT a model-facing tool.
+UI reset, on conversation deletion, on project deletion and when a conversation moves to a different runner. It is NOT
+a model-facing tool.
 
 ## TTL and liveness
 
-Environments are reaped after **30 minutes idle** by default (runner-side `idleTtlMs`, minimum 1 minute). Two
-exceptions:
+Environments are reaped after **30 minutes idle** by default (runner-side `idle_ttl_min`, minimum 1 minute). An
+environment with a command **in flight is never reaped**.
 
-- an environment with a command **in flight is never reaped**;
-- while a confirmation card is **pending** the app heartbeats (60s), because a pending card runs nothing but the
-  human may take minutes.
-
-`env_gone` (410/404 on an env route) is **self-healed by the app**: it keeps the last successful upload manifest,
-recreates the environment and replays those uploads, then retries the operation once, reporting
-`Environment was recreated; N files re-uploaded`. A replay that cannot read the Project is a real error.
+There is no heartbeat. (The old one only updated a local timestamp and never sent a request, so it could not stop the
+reaper anyway.) `env_gone` (410/404 on an env route) is **self-healed by the app** instead: it keeps the last
+successful upload manifest, recreates the environment and replays those uploads, then retries the operation once,
+reporting `Environment was recreated; N files re-uploaded`. A replay that cannot read the Project is a real error.
+With no prescript to re-run, rebuilding is cheap.
 
 ## Error taxonomy
 
 Every non-2xx JSON response is `{ "error": { "code": "…", "message": "…" } }` (en-US). Codes:
 
-`auth_failed` · `protocol_mismatch` · `net_unreachable` · `tls_untrusted` · `env_gone` · `exec_timeout` ·
-`exec_cancelled` · `upload_too_large` · `download_too_large` · `zip_bomb` · `prescript_failed` · `template_missing` ·
-`runner_busy` · `invalid_path` · `bad_request` · `internal`
+`auth_failed` · `net_unreachable` · `tls_untrusted` · `env_gone` · `exec_timeout` · `exec_cancelled` ·
+`upload_too_large` · `download_too_large` · `zip_bomb` · `runner_busy` · `runner_missing` · `invalid_path` ·
+`bad_request` · `internal`
 
-None trigger the app's automatic retry loop (rule 6) except a single retry of `net_unreachable`.
+`runner_missing` is produced by the **app** (a `runner_id` matching no registry entry), never by the server; it is in
+the shared table so the model sees one stable vocabulary. None of these trigger the app's automatic retry loop (rule 6)
+except a single retry of `net_unreachable`.
 
 ## What the runner is not
 
@@ -160,9 +195,13 @@ openssl verify -CAfile ca.pem leaf.crt
 # SAN / keyUsage / validity
 openssl x509 -in leaf.crt -noout -text | grep -A1 "Subject Alternative Name\|Key Usage"
 
-# Liveness (the app does not need -k: it pins the CA itself)
+# Liveness over HTTPS (the app does not need -k: it pins the CA itself)
 curl -k https://127.0.0.1:8787/v1/health
+
+# Liveness over plain HTTP (ssl_enable: 0)
+curl http://127.0.0.1:8787/v1/health
 ```
 
-If a handshake fails, **check in that order**: `openssl verify` → `openssl x509 -text` (SAN + extensions) → only then
-suspect the client's pinning. A certificate bug and a pinning bug look identical from the app.
+If an HTTPS handshake fails, **check in that order**: `openssl verify` → `openssl x509 -text` (SAN + extensions) →
+only then suspect the client's pinning. A certificate bug and a pinning bug look identical from the app. A `tls` value
+on `/v1/health` that contradicts the URL scheme is the first thing to look at.

@@ -1,9 +1,11 @@
 /**
  * Runner HTTP client (rule 40): health / env create / upload / exec / download / release.
  *
- * Everything rides `runnerRequest` from `react-native-runner-http`, whose OkHttp client pins the app-owned CA - the
- * platform trust store plays no part. Consequence worth stating once: an unconfigured CA is a hard failure here, not a
- * fallback to system trust.
+ * Everything rides `runnerRequest` from `react-native-runner-http`, one transport for both schemes:
+ *  - `https://` -> the native client pins the app-owned CA (an unconfigured CA is a hard failure, never a fallback to
+ *    the system trust store);
+ *  - `http://`  -> the same transport with no pinning, i.e. no transport security at all. The app warns before such
+ *    an endpoint is saved; this layer just does not pretend otherwise.
  *
  * Design rules this file follows:
  *  - **Never throw for a protocol-level problem.** Every call returns a `RunnerResult` envelope whose `error` string is
@@ -20,10 +22,10 @@ import { projectRoot } from "./projects"
 import { sweepShareCache } from "./import-export"
 import { RESERVED_SEGMENTS } from "./paths"
 import { kRunnerCaStore } from "./runner-ca"
-import { kRunnerRegistry, type RunnerRecord } from "./runners"
+import { isSecureUrl, kRunnerRegistry, type RunnerRecord } from "./runners"
+import { bytesToBase64, pemToBytes } from "./runner-tls"
 import {
   RUNNER_LIMITS,
-  RUNNER_PROTOCOL_VERSION,
   RunnerSseReader,
   decodeExecChunk,
   tailOutput,
@@ -41,8 +43,16 @@ function joinUrl(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, "")}${path}`
 }
 
-/** The pinned anchor. A missing CA is a hard failure with an actionable message (no system-trust fallback). */
-function caPemOrError(): RunnerResult<string> {
+/**
+ * The transport's trust anchor, decided by the URL scheme.
+ *
+ * https -> the CA's DER bytes (base64), or a hard failure if no CA exists yet. There is deliberately no system-store
+ * fallback: a runner certificate is signed by our own CA, so "unpinned https" is not a usable state.
+ *
+ * http  -> `undefined`: no pinning, and nothing to pin.
+ */
+function caDerFor(baseUrl: string): RunnerResult<string | undefined> {
+  if (!isSecureUrl(baseUrl)) return { ok: true, value: undefined }
   const ca = kRunnerCaStore().getCa()
   if (!ca) {
     return {
@@ -50,10 +60,14 @@ function caPemOrError(): RunnerResult<string> {
       code: "tls_untrusted",
       error:
         "tls_untrusted: No runner CA exists in this app, so the runner's certificate cannot be verified. " +
-        "Generate one in Settings > Remote runner > Runner CA.",
+        "Generate one in Settings > Remote runner > Runner CA, or use an http:// endpoint (not encrypted).",
     }
   }
-  return { ok: true, value: ca.certPem }
+  try {
+    return { ok: true, value: bytesToBase64(pemToBytes(ca.certPem, "CERTIFICATE")) }
+  } catch (err: any) {
+    return { ok: false, code: "tls_untrusted", error: `tls_untrusted: The stored runner CA is unusable: ${String(err?.message ?? err)}` }
+  }
 }
 
 /** Map a transport failure onto the shared taxonomy with an actionable en-US sentence. */
@@ -94,7 +108,7 @@ function bodyError(status: number, text: string): RunnerResult<never> {
   return { ok: false, code: "internal", error: `The runner returned HTTP ${status}.` }
 }
 
-/** Cache staging directory per download, swept first like every cache-write entry point (rule 19). */
+/** Cache staging directory per operation, swept first like every cache-write entry point (rule 19). */
 export async function stageRunnerDir(tag: string): Promise<string> {
   await sweepShareCache()
   const dir = joinPath(ReactNativeBlobUtil.fs.dirs.CacheDir, CACHE_SUBDIR, `runner_${tag}_${Date.now()}`)
@@ -188,33 +202,43 @@ export async function packProjectPath(projectId: string, relPath: string): Promi
 
 /* ------------------------------------------------------------------ transport calls */
 
-/** `/v1/health` - also the protocol-version gate (a mismatch is a hard failure, never a best-effort parse). */
-export async function runnerHealth(runner: RunnerRecord, signal?: AbortSignal): Promise<RunnerResult<RunnerHealth>> {
-  const ca = caPemOrError()
+/**
+ * `/v1/health`. There is no protocol-version gate any more: `version` is reported as a fact, and a mismatch between
+ * it and `tls` and the URL scheme is something the UI surfaces rather than fails on.
+ */
+export async function runnerHealth(
+  runner: RunnerRecord,
+  overrides?: { baseUrl?: string; token?: string },
+  signal?: AbortSignal
+): Promise<RunnerResult<RunnerHealth>> {
+  const baseUrl = overrides?.baseUrl ?? runner.baseUrl
+  const ca = caDerFor(baseUrl)
   if (!ca.ok) return ca as RunnerResult<RunnerHealth>
-  const token = await kRunnerRegistryToken(runner.id)
+  const token = overrides?.token?.trim() || (await kRunnerRegistry().tokenOf(runner.id))
   const headers: Record<string, string> = {}
   if (token) headers.authorization = `Bearer ${token}`
 
   let text = ""
   const res = await runnerRequest(
-    { method: "GET", url: joinUrl(runner.baseUrl, "/v1/health"), caPem: ca.value as string, headers, onText: (c) => (text += c) },
+    { method: "GET", url: joinUrl(baseUrl, "/v1/health"), caDer: ca.value, headers, onText: (c) => (text += c) },
     signal
   )
   if (res.errorCode) return transportFailure(res.errorCode, res.errorMessage)
   if (res.status < 200 || res.status >= 300) return bodyError(res.status, text)
   try {
-    const health = JSON.parse(text) as RunnerHealth
-    if (health.protocol !== RUNNER_PROTOCOL_VERSION) {
-      return {
-        ok: false,
-        code: "protocol_mismatch",
-        error: `protocol_mismatch: The runner speaks protocol ${health.protocol}, this app speaks ${RUNNER_PROTOCOL_VERSION}. Update whichever side is older.`,
-      }
+    const raw = JSON.parse(text) as Partial<RunnerHealth>
+    return {
+      ok: true,
+      value: {
+        version: typeof raw.version === "string" ? raw.version : "",
+        host: typeof raw.host === "string" ? raw.host : "",
+        uptimeSec: typeof raw.uptimeSec === "number" ? raw.uptimeSec : 0,
+        tls: raw.tls === true,
+        before_script: raw.before_script === true,
+      },
     }
-    return { ok: true, value: health }
   } catch {
-    return { ok: false, code: "protocol_mismatch", error: "protocol_mismatch: The runner's health response is not valid JSON." }
+    return { ok: false, code: "internal", error: "The runner's health response is not valid JSON." }
   }
 }
 
@@ -223,12 +247,9 @@ function kRunnerRegistryToken(runnerId: string): Promise<string | null> {
   return kRunnerRegistry().tokenOf(runnerId)
 }
 
-export async function runnerCreateEnv(
-  runner: RunnerRecord,
-  template: string,
-  signal?: AbortSignal
-): Promise<RunnerResult<{ envId: string }>> {
-  const ca = caPemOrError()
+/** `/v1/envs` takes no body: an environment is an empty workspace. */
+export async function runnerCreateEnv(runner: RunnerRecord, signal?: AbortSignal): Promise<RunnerResult<{ envId: string }>> {
+  const ca = caDerFor(runner.baseUrl)
   if (!ca.ok) return ca as RunnerResult<{ envId: string }>
   const token = await kRunnerRegistryToken(runner.id)
 
@@ -237,9 +258,9 @@ export async function runnerCreateEnv(
     {
       method: "POST",
       url: joinUrl(runner.baseUrl, "/v1/envs"),
-      caPem: ca.value as string,
+      caDer: ca.value,
       headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
-      body: JSON.stringify({ template }),
+      body: "{}",
       onText: (c) => (text += c),
     },
     signal
@@ -262,7 +283,7 @@ export async function runnerUploadZip(
   runnerPath: string,
   signal?: AbortSignal
 ): Promise<RunnerResult<{ files: number; bytes: number }>> {
-  const ca = caPemOrError()
+  const ca = caDerFor(runner.baseUrl)
   if (!ca.ok) return ca as RunnerResult<{ files: number; bytes: number }>
   const token = await kRunnerRegistryToken(runner.id)
 
@@ -272,7 +293,7 @@ export async function runnerUploadZip(
     {
       method: "POST",
       url: joinUrl(runner.baseUrl, `/v1/envs/${envId}/upload${query}`),
-      caPem: ca.value as string,
+      caDer: ca.value,
       headers: {
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         "content-type": "application/zip",
@@ -307,7 +328,7 @@ export async function runnerExec(
   onOutput: (text: string) => void,
   signal?: AbortSignal
 ): Promise<RunnerResult<{ exitCode: number; output: string }>> {
-  const ca = caPemOrError()
+  const ca = caDerFor(runner.baseUrl)
   if (!ca.ok) return ca as RunnerResult<{ exitCode: number; output: string }>
   const token = await kRunnerRegistryToken(runner.id)
 
@@ -337,7 +358,7 @@ export async function runnerExec(
     {
       method: "POST",
       url: joinUrl(runner.baseUrl, `/v1/envs/${envId}/exec`),
-      caPem: ca.value as string,
+      caDer: ca.value,
       headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
       body: JSON.stringify({ cmd, timeout_ms: clamped }),
       onText: (chunk) => reader.feed(chunk),
@@ -389,7 +410,7 @@ export async function runnerDownloadZip(
   runnerPath: string,
   signal?: AbortSignal
 ): Promise<RunnerResult<{ zipPath: string; status: number }>> {
-  const ca = caPemOrError()
+  const ca = caDerFor(runner.baseUrl)
   if (!ca.ok) return ca as RunnerResult<{ zipPath: string; status: number }>
   const token = await kRunnerRegistryToken(runner.id)
 
@@ -399,7 +420,7 @@ export async function runnerDownloadZip(
     {
       method: "POST",
       url: joinUrl(runner.baseUrl, `/v1/envs/${envId}/download`),
-      caPem: ca.value as string,
+      caDer: ca.value,
       headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
       body: JSON.stringify({ path: runnerPath }),
       // Native sink: the archive never passes through JS.
@@ -437,7 +458,7 @@ export async function runnerRelease(
   envId: string,
   signal?: AbortSignal
 ): Promise<RunnerResult<{ released: boolean }>> {
-  const ca = caPemOrError()
+  const ca = caDerFor(runner.baseUrl)
   if (!ca.ok) return ca as RunnerResult<{ released: boolean }>
   const token = await kRunnerRegistryToken(runner.id)
   let text = ""
@@ -445,7 +466,7 @@ export async function runnerRelease(
     {
       method: "POST",
       url: joinUrl(runner.baseUrl, `/v1/envs/${envId}/release`),
-      caPem: ca.value as string,
+      caDer: ca.value,
       headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
       body: "{}",
       onText: (c) => (text += c),
@@ -457,7 +478,7 @@ export async function runnerRelease(
   return { ok: true, value: { released: true } }
 }
 
-/** Remove a staging directory after the approval settled either way (never leave zips in the cache). */
+/** Remove a staging directory after the operation settled either way (never leave zips in the cache). */
 export async function dropRunnerStaging(dir: string): Promise<void> {
   if (!dir) return
   await unlinkRecursive(dir).catch(() => undefined)

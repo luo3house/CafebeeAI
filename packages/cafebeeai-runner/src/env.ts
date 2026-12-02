@@ -13,8 +13,10 @@
  *    would just raise the bar slightly while suggesting a guarantee we do not make).
  * 4. **One exec at a time per env**, queued. Serial keeps "kill the current command" unambiguous - with parallel
  *    commands, aborting one would either kill its siblings or need per-command groups for no product benefit.
- * 5. **TTL reclamation is the runner's call**, default 30 minutes idle. The app heartbeats while a confirmation is
- *    pending, so an env the human is deciding on is not reaped underneath them.
+ * 5. **TTL reclamation is the runner's call**, default 30 minutes idle.
+ * 6. **An environment is an empty directory.** There is no template and no prescript: whatever the workspace needs,
+ *    the model installs itself with `runner_exec`. `before_script` (host config) is prepended to every command, so
+ *    toolchain selection (`nvm use 20`) is an operator concern, not a per-environment one.
  *
  * No isolation, no resource limits: a bare non-root process (no docker, no chroot, no cgroups). A command can read
  * this server's token and leaf key, bind ports or fork-bomb the host. See rule 40.
@@ -27,31 +29,16 @@ import { RunnerError } from "./errors.js"
 import { LogTail } from "./logtail.js"
 import { LIMITS, type ExecEvent } from "./protocol.js"
 
-export interface TemplateSpec {
-  /** Shell script run once when the env is created; non-zero exit = creation fails with `prescript_failed` */
-  prescript?: string
-  /** Environment variables for the prescript and every exec (PATH inherits) */
-  env?: Record<string, string>
-}
-
 export interface EnvManagerOptions {
   workspaceRoot: string
-  templates: Record<string, TemplateSpec>
   idleTtlMs: number
   maxEnvs: number
-}
-
-/**
- * POSIX single-quote escaping, so a prescript path containing spaces or quotes survives `sh -c`.
- * `a'b` -> `'a'\''b'`
- */
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`
+  /** Shell lines prepended to every exec; empty = the command runs on its own */
+  beforeScript: string[]
 }
 
 interface Env {
   id: string
-  template: string
   dir: string
   createdAt: number
   lastUsedAt: number
@@ -89,8 +76,8 @@ export class EnvManager {
     return Math.floor((Date.now() - this.startedAt) / 1000)
   }
 
-  get templates(): string[] {
-    return Object.keys(this.opts.templates).sort((a, b) => a.localeCompare(b))
+  get hasBeforeScript(): boolean {
+    return this.opts.beforeScript.length > 0
   }
 
   start(): void {
@@ -118,47 +105,23 @@ export class EnvManager {
     }
   }
 
-  create = async (templateName: string): Promise<{ id: string; prescriptMs: number }> => {
-    const template = this.opts.templates[templateName]
-    if (!template) {
-      throw new RunnerError(
-        "template_missing",
-        `Unknown template "${templateName}". Available: ${this.templates.join(", ") || "(none)"}`
-      )
-    }
+  /** Create an empty workspace. No template argument: there is nothing to choose. */
+  create = async (): Promise<{ id: string }> => {
     await this.evictIfFull()
 
     const id = randomUUID().replace(/-/g, "")
     const dir = join(this.opts.workspaceRoot, id)
     await mkdir(dir, { recursive: true })
 
-    const env: Env = {
+    this.envs.set(id, {
       id,
-      template: templateName,
       dir,
       createdAt: Date.now(),
       lastUsedAt: Date.now(),
       chain: Promise.resolve(),
       current: null,
-    }
-    this.envs.set(id, env)
-
-    const startedAt = Date.now()
-    if (template.prescript) {
-      // Run it THROUGH sh rather than executing the file directly: the prescript does not have to be chmod +x, which
-      // is one less thing to get wrong when copying a template folder onto a fresh host.
-      const command = `sh ${shellQuote(template.prescript)}`
-      const result = await this.runCommand(env, command, LIMITS.prescriptTimeoutMs, () => {}, template.env)
-      if (result.exitCode !== 0) {
-        await this.destroy(env)
-        const detail = result.timedOut ? "timed out" : `exited with code ${result.exitCode}`
-        throw new RunnerError(
-          "prescript_failed",
-          `The template prescript ${detail}.${result.tail ? `\n${result.tail}` : ""}`
-        )
-      }
-    }
-    return { id, prescriptMs: Date.now() - startedAt }
+    })
+    return { id }
   }
 
   /** Most-recently-used eviction when at capacity; refuses if every env is busy. */
@@ -206,11 +169,27 @@ export class EnvManager {
       if (isAborted()) {
         return { exitCode: 499, timedOut: false, cancelled: true, tail: "" } satisfies ExecOutcome
       }
-      return this.runCommand(env, cmd, clamped, onEvent, undefined, isAborted)
+      return this.runCommand(env, this.withBeforeScript(cmd), clamped, onEvent, isAborted)
     })
     // Keep the chain alive even when this command fails, otherwise one rejection would block all later execs.
     env.chain = run.catch(() => undefined)
     return run
+  }
+
+  /**
+   * `before_script` + command, joined into ONE `sh -c` script.
+   *
+   * `set -e` is the contract: if any setup line fails, the command never runs and that line's exit status is what
+   * comes back - the app surfaces it as a plain non-zero exit with the setup output attached, so no special error
+   * code is needed. There is no quoting or path resolution here on purpose: these lines are shell code supplied by
+   * the host operator, not data.
+   *
+   * The setup output is NOT silenced. It is useful context (the model learns which toolchain version it got) and
+   * hiding it would leave setup failures reported as "exit 1, no output".
+   */
+  private withBeforeScript(cmd: string): string {
+    if (!this.opts.beforeScript.length) return cmd
+    return ["set -e", ...this.opts.beforeScript, cmd].join("\n")
   }
 
   /**
@@ -222,7 +201,6 @@ export class EnvManager {
     cmd: string,
     timeoutMs: number,
     onEvent: (event: ExecEvent) => void,
-    extraEnv?: Record<string, string>,
     isAborted?: () => boolean
   ): Promise<ExecOutcome> {
     return new Promise<ExecOutcome>((resolve) => {
@@ -233,7 +211,7 @@ export class EnvManager {
 
       const child = spawn("/bin/sh", ["-c", cmd], {
         cwd: env.dir,
-        env: { ...process.env, ...(extraEnv ?? {}) },
+        env: { ...process.env },
         // detached: the child leads its own process group, which is what makes kill(-pid) reach its descendants.
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],

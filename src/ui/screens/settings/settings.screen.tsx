@@ -262,7 +262,7 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         <List.Item
           style={styles.listItem}
           title="Runner Management"
-          description="Endpoints, tags, environment templates and access tokens"
+          description="Endpoints, tags and access tokens; the AI picks one by id"
           left={(p) => <List.Icon {...p} icon="server" />}
           onPress={() => navigation.navigate("Runners")}
         />
@@ -270,7 +270,7 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         <List.Item
           style={styles.listItem}
           title="Runner CA"
-          description="Sign leaf certificates for your runners; the CA key never leaves this device"
+          description="Sign leaf certificates for https runners; the CA key never leaves this device"
           left={(p) => <List.Icon {...p} icon="shield-key-outline" />}
           onPress={() => navigation.navigate("RunnerCa")}
         />
@@ -293,7 +293,7 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         <List.Item
           style={styles.listItem}
           title="Export all data"
-          description="One YAML stream: providers, git credentials, prompts, skills, settings, runner CA"
+          description="One YAML stream: providers, git credentials, prompts, skills, settings, runners"
           left={(p) => <List.Icon {...p} icon="export-variant" />}
           onPress={backup.openExport}
         />

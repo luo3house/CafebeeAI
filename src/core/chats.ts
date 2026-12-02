@@ -24,6 +24,7 @@ export type ToolCallKind =
   | "edit_file"
   | "download_file"
   | "run_javascript"
+  | "list_runners"
   | "runner_upload"
   | "runner_exec"
   | "runner_download"

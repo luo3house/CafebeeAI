@@ -2,7 +2,7 @@
   "name": "cafebeeai-runner",
   "version": "0.1.0",
   "private": true,
-  "description": "CafebeeAI remote runner: a temporary workbench on a machine you own, serving HTTPS with an app-signed leaf certificate",
+  "description": "CafebeeAI remote runner: a temporary workbench on a machine you own, serving HTTP or HTTPS with an app-signed leaf certificate",
   "type": "module",
   "bin": {
     "cafebeeai-runner": "dist/runner.mjs"
@@ -13,7 +13,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "fflate": "^0.8.3"
+    "fflate": "^0.8.3",
+    "yaml": "^2.9.0",
+    "zod": "^4.6.0"
   },
   "devDependencies": {
     "@types/node": "^25.9.4",

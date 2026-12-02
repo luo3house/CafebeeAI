@@ -5,12 +5,13 @@
  * the same names and shapes. There is no shared source because Metro cannot import across packages, so the two
  * files are kept identical BY HAND - change both, in one commit.
  *
- * Transport: HTTPS with a leaf certificate signed by the app-owned CA. The app pins that CA's public key, so this
- * server never has to present anything the OS trust store recognises.
+ * Transport: HTTP or HTTPS. With HTTPS the server presents a leaf certificate signed by the app-owned CA and the
+ * app pins that CA's public key; with HTTP there is no transport security at all (the app warns before it is used).
+ *
+ * There is deliberately NO protocol-version field. `/v1/health` reports the runner's own package version, which is
+ * INFORMATIONAL ONLY - nothing branches on it. The rule that replaces the old version gate: the app and the runner
+ * must come from the same commit.
  */
-
-/** Bumped on any breaking change; `/v1/health` reports it and the app hard-fails on a mismatch. */
-export const PROTOCOL_VERSION = 1
 
 /** SSE event names carried inside `data:` lines of an exec stream. */
 export type ExecEvent =
@@ -26,7 +27,6 @@ export type ExecEvent =
  */
 export const ERROR_CODES = [
   "auth_failed",
-  "protocol_mismatch",
   "net_unreachable",
   "tls_untrusted",
   "env_gone",
@@ -35,9 +35,9 @@ export const ERROR_CODES = [
   "upload_too_large",
   "download_too_large",
   "zip_bomb",
-  "prescript_failed",
-  "template_missing",
   "runner_busy",
+  /** App-side only: the requested `runner_id` matches no registry entry. Never produced by this server. */
+  "runner_missing",
   // runner-local additions (not in the app's retry/taxonomy table; they surface as tool failures)
   "invalid_path",
   "bad_request",
@@ -59,30 +59,25 @@ export const LIMITS = {
   execMinMs: 10 * 1000,
   execMaxMs: 1800 * 1000,
   execDefaultMs: 300 * 1000,
-  prescriptTimeoutMs: 300 * 1000,
   /** Generic JSON body cap (commands, release calls) */
   jsonMaxBytes: 64 * 1024,
 } as const
 
 export interface HealthResponse {
-  protocol: number
+  /** The runner package's own version. Display only - never used for compatibility decisions. */
   version: string
-  /** Template names this instance can create environments from */
-  templates: string[]
   /** Informational; the app never branches on it */
   host: string
   uptimeSec: number
+  /** Whether this instance is serving TLS (mirrors `ssl_enable`) */
+  tls: boolean
+  /** Whether a `before_script` is configured (the content is never exposed) */
+  before_script: boolean
 }
 
-export interface CreateEnvRequest {
-  template: string
-}
-
+/** `/v1/envs` takes no body at all: an environment is just an empty workspace now. */
 export interface CreateEnvResponse {
   env_id: string
-  template: string
-  /** Wall-clock ms of the prescript, for the human reading logs */
-  prescriptMs: number
 }
 
 export interface UploadResponse {

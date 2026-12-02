@@ -66,6 +66,7 @@ export const NAME_LABEL: Record<MessagePartToolCall["name"], string> = {
   download_file: "Download file",
   show_form: "Show form",
   run_javascript: "Run JavaScript",
+  list_runners: "List runners",
   runner_upload: "Upload to runner",
   runner_exec: "Run on runner",
   runner_download: "Download from runner",

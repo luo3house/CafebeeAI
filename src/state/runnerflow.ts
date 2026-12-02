@@ -2,8 +2,8 @@
  * runnerflow: the remote runner's conversation-scoped runtime state (rule 40).
  *
  * Scope is `(projectId, convId)` - the same boundary as `toolflow`/`formflow`, so parallel conversations never share or
- * cancel each other's environments. The MODEL never sees ids: it asks for a tag, this module resolves it, creates the
- * environment on first use, and keeps the id here.
+ * cancel each other's environments. The MODEL never sees environment ids: it names a runner by registry id (or asks
+ * `list_runners`), this module resolves it, creates the environment on first use, and keeps the id here.
  *
  * Why no `*_release` tool: destruction is an infrastructure concern, not a modelling one. Environments die on the
  * runner's idle TTL, on an explicit UI reset, or when the conversation/project is deleted. A tool for it would be one
@@ -14,9 +14,9 @@
  * call continues, with the model told what happened. A replay that cannot read the Project is a REAL error: silently
  * continuing would run a build against missing sources.
  *
- * Heartbeat: while a confirmation is pending the human may take minutes. A 60s keep-alive touches the environment so
- * the idle reaper does not destroy the thing they are about to approve. (The runner also refuses to reap an env with a
- * command in flight, but a pending CARD runs nothing.)
+ * There is deliberately NO heartbeat any more. The old one only updated `lastUsedAt` locally and never sent a request,
+ * so it could not stop the runner's reaper anyway; `env_gone` + manifest replay is the honest mechanism, and with no
+ * prescript to re-run, rebuilding an environment is cheap.
  */
 import { proxy } from "valtio"
 import { kRunnerRegistry, type RunnerRecord } from "../core/runners"
@@ -55,10 +55,7 @@ export const runnerflow = proxy<{
 }>({ active: {} })
 
 const envs = new Map<string, EnvEntry>()
-const heartbeats = new Map<string, ReturnType<typeof setInterval>>()
 const chains = new Map<string, Promise<unknown>>()
-
-const HEARTBEAT_MS = 60 * 1000
 
 function keyOf(projectId: string, convId: string): string {
   return `${projectId}:${convId}`
@@ -81,9 +78,9 @@ function publish(key: string): void {
   else delete runnerflow.active[key]
 }
 
-/* ------------------------------------------------------------------ tag resolution */
+/* ------------------------------------------------------------------ runner resolution */
 
-export interface ResolveTagResult {
+export interface ResolveRunnerResult {
   ok: boolean
   runner?: RunnerRecord
   error?: string
@@ -91,10 +88,11 @@ export interface ResolveTagResult {
 }
 
 /**
- * Tag -> runner. App-side only (the runner never learns what a tag is), exact case-insensitive match, first entry in
- * the user's registry order wins. No match is a hard failure listing the available tags - never a silent default.
+ * Registry id -> runner, app-side. Exact id first, then a unique prefix (a model copying a 32-character id
+ * occasionally truncates one); an empty id means "the only configured runner". Ambiguity is reported, never guessed.
+ * There is no tag routing any more: tags are descriptive metadata the model reads and judges for itself.
  */
-export function resolveTag(tag: string): ResolveTagResult {
+export function resolveRunner(runnerId: string): ResolveRunnerResult {
   const registry = kRunnerRegistry()
   if (!registry.isUsable()) {
     return {
@@ -103,61 +101,25 @@ export function resolveTag(tag: string): ResolveTagResult {
       error: "No runner is configured. Add one in Settings > Remote runner > Runner Management.",
     }
   }
-  const runner = registry.resolveByTag(tag)
-  if (!runner) {
-    const available = registry.tagChoices()
-    return {
-      ok: false,
-      code: "template_missing",
-      error: available.length
-        ? `No runner declares the tag "${tag}". Available tags: ${available.join(", ")}`
-        : `No runner declares the tag "${tag}", and no runner has any tags configured.`,
-    }
-  }
-  return { ok: true, runner }
+  const found = registry.resolve(runnerId)
+  if (!found.ok) return { ok: false, code: "runner_missing", error: found.error }
+  return { ok: true, runner: found.runner }
 }
 
 /* ------------------------------------------------------------------ env lifecycle */
-
-/** Stop the keep-alive (called when the pending state settles, either way). */
-export function stopHeartbeat(projectId: string, convId: string): void {
-  const key = keyOf(projectId, convId)
-  const timer = heartbeats.get(key)
-  if (timer) clearInterval(timer)
-  heartbeats.delete(key)
-}
-
-/**
- * Keep an environment alive while a human decides. Idempotent: one timer per conversation. The touch itself is a
- * no-op request on the runner (a health call) - the runner counts any authenticated request as activity.
- */
-export function startHeartbeat(projectId: string, convId: string): void {
-  const key = keyOf(projectId, convId)
-  if (heartbeats.has(key)) return
-  if (!envs.has(key)) return
-  const timer = setInterval(() => {
-    const entry = envs.get(key)
-    if (!entry) {
-      stopHeartbeat(projectId, convId)
-      return
-    }
-    entry.lastUsedAt = Date.now()
-  }, HEARTBEAT_MS)
-  heartbeats.set(key, timer)
-}
 
 /** Drop the local record without calling the runner (used when the env is already known gone). */
 function forget(key: string): void {
   envs.delete(key)
   publish(key)
-  const timer = heartbeats.get(key)
-  if (timer) clearInterval(timer)
-  heartbeats.delete(key)
 }
 
 /**
- * Ensure an environment exists, creating it from the runner's template for that tag.
- * The template comes from the REGISTRY entry (app-side), because the runner only understands template names.
+ * Ensure an environment exists on `runner`, creating it if needed.
+ *
+ * When the bound runner changed (the model picked a different endpoint mid-conversation), the OLD environment is
+ * released first - otherwise it would linger on that machine until its idle TTL. That release is fire-and-forget and
+ * swallows errors: the old host may be offline, and that must not block the new one.
  */
 async function ensureEnv(
   projectId: string,
@@ -171,10 +133,14 @@ async function ensureEnv(
     existing.lastUsedAt = Date.now()
     return { ok: true, value: existing }
   }
-  // A different runner was bound (the user edited the registry) - the old env is unreachable, forget it locally.
-  if (existing) forget(key)
+  if (existing) {
+    const previousRunnerId = existing.runnerId
+    const previousEnvId = existing.envId
+    forget(key)
+    void releaseOnRunner(previousRunnerId, previousEnvId)
+  }
 
-  const created = await runnerCreateEnv(runner, runner.template, signal)
+  const created = await runnerCreateEnv(runner, signal)
   if (!created.ok || !created.value) {
     return { ok: false, code: created.code, error: created.error }
   }
@@ -188,6 +154,16 @@ async function ensureEnv(
   envs.set(key, entry)
   publish(key)
   return { ok: true, value: entry }
+}
+
+/** Release an environment on a runner that may no longer exist or be reachable. Never throws. */
+function releaseOnRunner(runnerId: string, envId: string): Promise<void> {
+  const runner = kRunnerRegistry().get(runnerId)
+  if (!runner) return Promise.resolve()
+  return runnerRelease(runner, envId).then(
+    () => undefined,
+    () => undefined
+  )
 }
 
 /** Re-create the env and re-push everything previously uploaded, in order. */
@@ -363,7 +339,7 @@ export interface RunnerDownloadOutcome {
   note?: string
 }
 
-/** Fetch a runner path as a zip into cache staging; `extractIntoProject` commits it after approval. */
+/** Fetch a runner path as a zip into cache staging; the tool layer commits it after approval. */
 export function runDownload(
   projectId: string,
   convId: string,
@@ -405,9 +381,7 @@ export async function releaseEnv(projectId: string, convId: string): Promise<voi
   const entry = envs.get(key)
   forget(key)
   if (!entry) return
-  const runner = kRunnerRegistry().get(entry.runnerId)
-  if (!runner) return
-  await runnerRelease(runner, entry.envId).catch(() => undefined)
+  await releaseOnRunner(entry.runnerId, entry.envId)
 }
 
 /** Conversation deleted: release its environment (fire-and-forget, never blocks the delete). */

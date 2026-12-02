@@ -1,8 +1,8 @@
 # cafebeeai-runner
 
-A **temporary workbench on a machine you own**, reachable by the CafebeeAI app over HTTPS. The app uploads a zip of
-project files, runs shell commands here, and pulls results back. It exists because a phone has no toolchain; it does
-**not** try to be a sandbox.
+A **temporary workbench on a machine you own**, reachable by the CafebeeAI app over HTTP or HTTPS. The app uploads a
+zip of project files, runs shell commands here, and pulls results back. It exists because a phone has no toolchain; it
+does **not** try to be a sandbox.
 
 ## What this is not
 
@@ -10,7 +10,7 @@ Read this before deploying. These are design decisions, not gaps to be filled la
 
 - **No isolation.** Commands run as the same unprivileged user as this server: no container, no chroot, no
   namespaces, no cgroups, no `ulimit` guard.
-- **No resource limits.** A command can fork-bomb the host or fill the disk. `maxEnvs` caps *how many* environments
+- **No resource limits.** A command can fork-bomb the host or fill the disk. `max_envs` caps *how many environments*
   exist, not what they do.
 - **A command can read this server's config**, including the bearer token and the leaf private key, along with
   anything else that user can read (`~/.ssh`, `/etc`, ...).
@@ -22,14 +22,19 @@ The honest framing — in the app's copy too — is "temporary workbench on your
 
 ## Trust model
 
-This server serves a **leaf certificate signed by the app's CA**. The app pins that CA's public key in its own HTTP
-client, so:
+Two transports, chosen by `ssl_enable`:
 
-- nothing is installed into the host's or the phone's trust store;
-- a self-signed chain here is the normal case, not a workaround;
-- changing the runner's IP means **re-issuing the leaf** in the app and pasting the new pair here.
+| `ssl_enable` | Transport | Meaning |
+|---|---|---|
+| `1` (default) | HTTPS | The server presents a **leaf certificate signed by the app's CA**. The app pins that CA's public key, so nothing is installed into either trust store and a self-signed chain is the normal case, not a workaround. |
+| `0` | HTTP | **No transport security at all.** The bearer token, the uploaded source code and every downloaded artifact travel in the clear. Only for a network you actually trust. |
 
-Generate the leaf in the app: **Settings → Remote runner → Runner CA**. Copy the PEM pair into `leaf.crt` / `leaf.key`.
+`/v1/health` reports `tls: true|false`, so a mismatched setup (`https://` in the app against a plain-HTTP runner, or
+the reverse) is visible instead of looking like a mysterious handshake failure.
+
+Changing the runner's IP means **re-issuing the leaf** in the app (or switching that endpoint to `http://`, accepting
+the cleartext trade-off). Generate the leaf in **Settings → Remote runner → Runner CA** and copy the PEM pair into
+`leaf.crt` / `leaf.key`.
 
 ## Deploy
 
@@ -39,44 +44,63 @@ cd packages/cafebeeai-runner
 npm run build            # -> dist/runner.mjs (self-contained; only Node >= 22 is required on the host)
 
 # 2. Copy to the host
-scp dist/runner.mjs runner.config.json leaf.crt leaf.key templates/*.sh you@host:~/cafebeeai/
+scp dist/runner.mjs runner.config.yaml leaf.crt leaf.key you@host:~/cafebeeai/
 
 # 3. On the host
-node ~/cafebeeai/runner.mjs --config ~/cafebeeai/runner.config.json
+CONFIG_FILE=~/cafebeeai/runner.config.yaml node ~/cafebeeai/runner.mjs
 ```
 
-`runner.config.json` — see `runner.config.example.json`:
+The config file is located through the **environment only** — `CONFIG_FILE`, with `CAFEBEEAI_RUNNER_CONFIG` accepted
+as an alias. There are no command-line flags, because a path argument is world-readable in `/proc` and the token
+lives in that file.
 
-| key | meaning |
-|---|---|
-| `host` / `port` | bind address; `0.0.0.0:8787` by default |
-| `certPath` / `keyPath` | the leaf pair from the app (relative paths resolve against the config file) |
-| `token` | bearer token; must equal the token typed into the app's Runner Management form |
-| `workspaceRoot` | where environments are created |
-| `templates` | `{ "<name>": { prescript?, env? } }` — the names the app can ask for |
-| `idleTtlMs` | idle reclamation window (default 30 min, minimum 1 min) |
-| `maxEnvs` | concurrent environments (default 4; least recently used idle env is evicted) |
+`runner.config.example.yaml` documents every key. Summary:
 
-The app only sends a **template name** — tags are an app-side concept, and templates are what this server understands.
+| key | default | meaning |
+|---|---|---|
+| `listen_host` | `0.0.0.0` | bind address |
+| `listen_port` | `8787` | bind port |
+| `ssl_enable` | `1` | `1` = HTTPS, `0` = plain HTTP. **Integers only** — `true`/`false` is rejected |
+| `ssl_crt` / `ssl_key` | — | the leaf pair from the app; required when `ssl_enable` is 1, ignored when 0 |
+| `token` | — | bearer token; must equal the token typed into the app's runner form |
+| `workspace_root` | `./workspaces` | where environments are created |
+| `idle_ttl_min` | `30` | idle minutes before an environment is destroyed (minimum 1) |
+| `max_envs` | `4` | concurrent environments; the least recently used idle one is evicted |
+| `before_script` | `[]` | shell lines prepended to **every** exec |
 
-## Template prescripts
+Relative paths resolve against the config file's own directory. YAML is a superset of JSON, so an old
+`runner.config.json` still loads unchanged — but write new files as YAML.
 
-A prescript runs once, in a fresh empty workspace, when an environment is created:
+## `before_script`
 
-- non-zero exit → creation fails with `prescript_failed` (the output tail is included);
-- it runs on **every** new environment, and environments die on the idle TTL, so it is paid again after each idle
-  window — keep it fast and idempotent;
-- it runs with the runner's privileges, so anything it can do, a model command can do too.
+Every command runs through `/bin/sh -c`, and the script it receives is:
 
-See `templates/node20.sh`.
+```sh
+set -e
+<your before_script lines>
+<the model's command>
+```
+
+Consequences worth knowing:
+
+- **It runs on every command.** Toolchain selection (`nvm use 20`, `export PATH=...`) belongs here; `npm install`
+  does not — the model runs that itself, once.
+- **`set -e` is the contract**: if a setup line fails, the model's command never runs and that line's exit status is
+  what comes back. No special error code is needed, and the setup output stays visible so the failure is diagnosable.
+- **Output is not silenced.** Setup noise (a printed version number) reaches the model, which is useful: it learns
+  which toolchain it actually got.
+- The lines are **shell code, not data**: no quoting or path resolution is applied.
+
+This replaces the old per-template prescript. There are no templates any more — an environment is created as an
+empty directory, and the model installs whatever the project needs.
 
 ## Wire protocol
 
 `docs/runner-protocol.md` in the app repo is the authoritative spec; `src/protocol.ts` mirrors it in code. Summary:
 
 ```
-GET  /v1/health                     -> { protocol, version, templates[], host, uptimeSec }
-POST /v1/envs                       { template }            -> { env_id, template, prescriptMs }
+GET  /v1/health                     -> { version, host, uptimeSec, tls, before_script }
+POST /v1/envs                       (no body)               -> { env_id }
 POST /v1/envs/:id/upload?path=DIR   (raw zip body)          -> { files, bytes }
 POST /v1/envs/:id/exec              { cmd, timeout_ms? }    -> SSE: stdout/stderr/exit/error
 POST /v1/envs/:id/download          { path }                -> zip stream
@@ -84,6 +108,10 @@ POST /v1/envs/:id/release                                   -> { released: true 
 ```
 
 `/v1/health` is the only unauthenticated route. Everything else needs `Authorization: Bearer <token>`.
+
+**There is no protocol-version handshake.** `/v1/health` reports this package's own `version`, which is display-only —
+nothing branches on it. The rule that replaces the old gate: **the app and the runner must come from the same
+commit.** An old app against a new runner (or the reverse) fails as missing fields, not as a clean error.
 
 Hard semantics:
 
@@ -99,13 +127,12 @@ Hard semantics:
 
 ```sh
 curl -k https://127.0.0.1:8787/v1/health
-TOKEN=... ; curl -k -H "Authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' -d '{"template":"node20"}' \
+TOKEN=... ; curl -k -H "Authorization: Bearer $TOKEN" -X POST \
   https://127.0.0.1:8787/v1/envs
 ```
 
-`-k` is expected: the leaf is signed by the app's CA, which your machine does not trust. The app does not need `-k`
-because it pins the CA itself.
+`-k` is expected over HTTPS: the leaf is signed by the app's CA, which your machine does not trust. The app does not
+need `-k` because it pins the CA itself. With `ssl_enable: 0` use `http://` and drop `-k`.
 
 ## Acceptance status
 

@@ -2,8 +2,8 @@
  * Bounded tail buffer for process output.
  *
  * The exec SSE stream is NOT trimmed (the app decides what reaches the model and caps it at the last 32 KB), but
- * the runner still needs a tail to explain failures: `prescript_failed` and `exec_timeout` must carry the useful
- * end of the output. An unbounded string here would let a chatty command exhaust the runner's own heap.
+ * the runner still needs a tail to explain failures: `exec_timeout` and a failed `before_script` line must carry the
+ * useful end of the output. An unbounded string here would let a chatty command exhaust the runner's own heap.
  */
 import { LIMITS } from "./protocol.js"
 

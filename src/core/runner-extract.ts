@@ -11,7 +11,7 @@
  */
 import { unzipSync } from "fflate"
 import ReactNativeBlobUtil from "react-native-blob-util"
-import { ensureDir, exists, joinPath, moveInto, statOf, unlinkRecursive } from "./fs"
+import { ensureDir, exists, joinPath, moveInto, statOf } from "./fs"
 import { projectRoot } from "./projects"
 import { RESERVED_SEGMENTS } from "./paths"
 import { RUNNER_LIMITS } from "./runner-protocol"
@@ -153,10 +153,4 @@ export async function commitDownload(
     bytes += item.bytes
   }
   return { written, bytes }
-}
-
-/** Drop the staging directory (call on reject, on failure, and after a successful commit). */
-export async function dropDownloadStaging(stagingDir: string): Promise<void> {
-  if (!stagingDir) return
-  await unlinkRecursive(stagingDir).catch(() => undefined)
 }

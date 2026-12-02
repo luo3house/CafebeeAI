@@ -1,20 +1,3 @@
 {
-  "host": "0.0.0.0",
-  "port": 8787,
-  "certPath": "./leaf.crt",
-  "keyPath": "./leaf.key",
-  "token": "replace-with-the-token-you-typed-in-the-app",
-  "workspaceRoot": "./workspaces",
-  "idleTtlMs": 1800000,
-  "maxEnvs": 4,
-  "templates": {
-    "node20": {
-      "prescript": "./templates/node20.sh",
-      "env": { "NODE_ENV": "development" }
-    },
-    "python312": {
-      "prescript": "./templates/python312.sh"
-    },
-    "plain": {}
-  }
+  "_removed": "Removed: the runner configuration is now ONE flat YAML file located by the CONFIG_FILE environment variable. See runner.config.example.yaml. YAML is a JSON superset, so an old JSON config still loads - this file is only a tombstone so nobody copies the retired format."
 }

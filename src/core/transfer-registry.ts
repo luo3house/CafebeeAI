@@ -1,14 +1,15 @@
 /**
- * Transfer registry (rule 38 composition root): assembles the six kind modules into the engine's module map,
+ * Transfer registry (rule 38 composition root): assembles the seven kind modules into the engine's module map,
  * exposes per-surface stream renderers (single-kind pages and the Settings "Export all data" bundle) and binds
  * each page's accepted-kind set for file / text import.
  *
  * Backup stream order (frozen): providers -> git credentials -> system prompts -> skills -> app settings ->
- * runner CA. One `v1/app_settings` document is ALWAYS emitted (singleton); empty registries emit no documents of
- * their kind (so no `v1/tls_ca` document until a CA exists). `includeSecrets` (the export dialog checkbox, default OFF) switches the provider key / credential
- * password/token/private key/passphrase from `-- DEDUCTED --` placeholders to plaintext values; `public_key`
- * is plain text regardless. The staged backup file may therefore hold plaintext secrets until the 24h cache
- * sweep — the export dialog copy says so explicitly (share carefully).
+ * runner CA -> runner registry. One `v1/app_settings` document is ALWAYS emitted (singleton); empty registries emit no
+ * documents of their kind (so no `v1/tls_ca` document until a CA exists, no `v1/runner` document until an endpoint is
+ * configured). `includeSecrets` (the export dialog checkbox, default OFF) switches the provider key / credential
+ * password/token/private key/passphrase / runner token from `-- DEDUCTED --` placeholders to plaintext values;
+ * `public_key` is plain text regardless. The staged backup file may therefore hold plaintext secrets until the 24h
+ * cache sweep — the export dialog copy says so explicitly (share carefully).
  *
  * The v1/app_settings adapter lives here (not in a per-kind file): it's the only module whose "store" is the
  * valtio settings proxy + the disk snapshot in core/app-settings.ts; apply routes through state/settings so
@@ -19,6 +20,7 @@ import {
   KIND_APP_SETTINGS,
   KIND_GIT_CREDENTIAL,
   KIND_PROVIDER,
+  KIND_RUNNER,
   KIND_SKILL,
   KIND_SYSTEM_PROMPT,
   KIND_TLS_CA,
@@ -35,6 +37,7 @@ import { gitCredTransfer, renderGitCredsYaml } from "./git-cred-transfer"
 import { promptTransfer, renderSystemPromptsYaml } from "./prompts-transfer"
 import { skillTransfer, renderSkillsYaml } from "./skills-transfer"
 import { tlsCaTransfer, renderTlsCaYaml } from "./runner-tls-transfer"
+import { runnerTransfer, renderRunnersYaml } from "./runners-transfer"
 import { applyImportedAppSettings, appSettingsSnapshot } from "../state/settings"
 
 export { TransferAbortError } from "./transfer"
@@ -47,6 +50,7 @@ export {
   KIND_SKILL,
   KIND_SYSTEM_PROMPT,
   KIND_TLS_CA,
+  KIND_RUNNER,
   ALL_KINDS,
   renderStream,
   stageTransferYaml,
@@ -58,6 +62,7 @@ export { GIT_CRED_DOC_KIND, renderGitCredsYaml } from "./git-cred-transfer"
 export { SYSTEM_PROMPT_DOC_KIND, renderSystemPromptsYaml } from "./prompts-transfer"
 export { SKILL_DOC_KIND, renderSkillsYaml } from "./skills-transfer"
 export { TlsCaSpecSchema, renderTlsCaYaml } from "./runner-tls-transfer"
+export { RUNNER_DOC_KIND, renderRunnersYaml } from "./runners-transfer"
 
 /** The engine's router table: every live kind maps to its validate/apply adapter. */
 export const TRANSFER_MODULES: Record<string, KindAdapter> = {
@@ -67,6 +72,7 @@ export const TRANSFER_MODULES: Record<string, KindAdapter> = {
   [KIND_SKILL]: { validate: skillTransfer },
   [KIND_APP_SETTINGS]: { validate: appSettingsTransfer },
   [KIND_TLS_CA]: { validate: tlsCaTransfer },
+  [KIND_RUNNER]: { validate: runnerTransfer },
 }
 
 function appSettingsTransfer(spec: unknown): { apply?: () => Promise<"created" | "updated">; message?: string } {
@@ -103,7 +109,7 @@ export function renderAppSettingsYaml(): string {
   return renderStream([{ kind: KIND_APP_SETTINGS, spec: appSettingsSnapshot() }])
 }
 
-/** Full backup for a surface: `accepted` kinds only (per-kind pages pass one kind; Settings passes all six). */
+/** Full backup for a surface: `accepted` kinds only (per-kind pages pass one kind; Settings passes all seven). */
 export async function renderAcceptedYaml(accepted: readonly string[], includeSecrets: boolean): Promise<string> {
   const parts: string[] = []
   if (accepted.includes(KIND_PROVIDER)) parts.push(await renderProvidersYaml(includeSecrets))
@@ -115,6 +121,8 @@ export async function renderAcceptedYaml(accepted: readonly string[], includeSec
   if (accepted.includes(KIND_APP_SETTINGS)) parts.push(renderAppSettingsYaml())
   // the runner CA (rule 40): emitted only when a CA exists, and only for the full backup
   if (accepted.includes(KIND_TLS_CA)) parts.push(await renderTlsCaYaml(includeSecrets))
+  // the runner registry (rule 40): one document per entry, token deduced unless secrets are included
+  if (accepted.includes(KIND_RUNNER)) parts.push(await renderRunnersYaml(includeSecrets))
   return parts.join("")
 }
 

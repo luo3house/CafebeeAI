@@ -7,7 +7,6 @@ import type { ErrorCode } from "./protocol.js"
 
 const STATUS: Record<ErrorCode, number> = {
   auth_failed: 401,
-  protocol_mismatch: 400,
   net_unreachable: 503,
   tls_untrusted: 495, // nginx's convention; the app maps the code, not the status
   env_gone: 410,
@@ -16,9 +15,9 @@ const STATUS: Record<ErrorCode, number> = {
   upload_too_large: 413,
   download_too_large: 413,
   zip_bomb: 413,
-  prescript_failed: 400,
-  template_missing: 400,
   runner_busy: 429,
+  // Produced by the app, never by this server; present so the shared code table stays complete.
+  runner_missing: 400,
   invalid_path: 400,
   bad_request: 400,
   internal: 500,

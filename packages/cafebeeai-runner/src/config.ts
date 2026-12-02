@@ -1,114 +1,152 @@
 /**
- * Runner configuration: one JSON file on the host, read at startup, never written by the server.
+ * Runner configuration: ONE flat YAML document, located by the `CONFIG_FILE` environment variable.
  *
- * Deliberately a file rather than flags: the token and the TLS paths are long strings the human pastes once, and a
- * file is easier to keep out of shell history (`command line arguments are world-readable in /proc`).
+ * Why env + file rather than flags: the token and the TLS paths are long strings the human pastes once, and a file
+ * keeps them out of `ps`/`/proc` (command line arguments are world-readable). The variable is named generically
+ * because that is what the deployment story asks for; `CAFEBEEAI_RUNNER_CONFIG` stays as an alias so nothing that
+ * already exported the old name breaks.
+ *
+ * YAML is a superset of JSON, so `yaml.parse` also eats the old `runner.config.json` files - that compatibility is a
+ * property of the parser, not a code path, and it is documented rather than special-cased.
+ *
+ * Paths resolve relative to the CONFIG FILE's own directory, so the human can move `runner.config.yaml`, the leaf
+ * pair and `workspaces/` around as one folder.
  */
 import { readFile } from "node:fs/promises"
 import { dirname, isAbsolute, resolve } from "node:path"
-import type { TemplateSpec } from "./env.js"
+import { parse as parseYaml } from "yaml"
+import { z } from "zod"
 
 export interface RunnerConfig {
-  /** Bind address; `0.0.0.0` when you want it reachable from the phone over the LAN */
-  host: string
-  port: number
-  /** Leaf certificate + key PEM files signed by the app's CA (IP SAN = the address the app dials) */
-  certPath: string
-  keyPath: string
-  /** Bearer token clients must send as `Authorization: Bearer <token>` */
+  listenHost: string
+  listenPort: number
+  /** false = plain HTTP (the app allows it explicitly); true = HTTPS with an app-signed leaf */
+  sslEnabled: boolean
+  /** Absolute path to the leaf certificate; null when TLS is off */
+  sslCrtPath: string | null
+  /** Absolute path to the leaf private key; null when TLS is off */
+  sslKeyPath: string | null
+  /** Single shared bearer secret (single-tenant by design) */
   token: string
-  /** Where environment workspaces are created */
+  /** Absolute path where environment workspaces are created */
   workspaceRoot: string
   /** Idle time after which an environment is destroyed */
   idleTtlMs: number
   /** Hard cap on concurrent environments; the least recently used idle one is evicted first */
   maxEnvs: number
-  templates: Record<string, TemplateSpec>
+  /** Shell lines prepended to EVERY exec (empty array = nothing added) */
+  beforeScript: string[]
 }
 
-const DEFAULTS = {
-  host: "0.0.0.0",
-  port: 8787,
-  idleTtlMs: 30 * 60 * 1000,
-  maxEnvs: 4,
-} as const
+/** Checked in this order; the first non-empty value wins. */
+export const CONFIG_ENV_VARS = ["CONFIG_FILE", "CAFEBEEAI_RUNNER_CONFIG"] as const
 
-function required(value: unknown, field: string): string {
-  if (typeof value !== "string" || !value.trim()) {
-    throw new Error(`runner config: "${field}" is required`)
+export function configPathFromEnv(env: NodeJS.ProcessEnv = process.env): string | null {
+  for (const key of CONFIG_ENV_VARS) {
+    const value = env[key]?.trim()
+    if (value) return value
   }
-  return value.trim()
+  return null
 }
 
 /**
- * Load and validate. Paths are resolved relative to the config file's own directory, so the human can keep the
- * config, the leaf pair and the templates in one folder and move it as a unit.
+ * `ssl_enable` accepts the INTEGERS 1 and 0 only - `true`/`false` and the strings "1"/"0" are rejected on purpose.
+ * A YAML booleans-vs-int confusion is exactly the kind of thing that silently turns TLS off, so it fails loudly and
+ * names the fix. (Note this cannot be done with `z.coerce.number()`: `Number(true) === 1` would let `true` through.)
  */
+const SslFlag = z.union([z.literal(0), z.literal(1)])
+
+const RunnerConfigSchema = z.object({
+  listen_host: z.string().trim().min(1).optional(),
+  listen_port: z.number().int().min(1).max(65535).optional(),
+  ssl_enable: SslFlag.optional(),
+  ssl_crt: z.string().trim().min(1).optional(),
+  ssl_key: z.string().trim().min(1).optional(),
+  token: z.string().trim().min(1),
+  workspace_root: z.string().trim().min(1).optional(),
+  idle_ttl_min: z.number().int().min(1).optional(),
+  max_envs: z.number().int().min(1).optional(),
+  /**
+   * Shell lines run before every exec (`sh -c` gets `set -e`, then these, then the command). Keep them cheap and
+   * idempotent: they run on EVERY command, so this is for `nvm use 20` / `export PATH=...`, never `npm install`.
+   */
+  before_script: z.array(z.string()).optional(),
+})
+
+const DEFAULTS = {
+  listenHost: "0.0.0.0",
+  listenPort: 8787,
+  idleTtlMin: 30,
+  maxEnvs: 4,
+} as const
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value)
+}
+
 export async function loadConfig(configPath: string): Promise<RunnerConfig> {
   const abs = resolve(configPath)
-  let raw: unknown
+
+  let text: string
   try {
-    raw = JSON.parse(await readFile(abs, "utf8"))
+    text = await readFile(abs, "utf8")
   } catch (err) {
     throw new Error(`runner config: cannot read ${abs}: ${(err as Error).message}`)
   }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error(`runner config: ${abs} must contain a JSON object`)
+
+  let raw: unknown
+  try {
+    raw = parseYaml(text)
+  } catch (err) {
+    throw new Error(`runner config: ${abs} is not valid YAML or JSON: ${(err as Error).message}`)
   }
-  const doc = raw as Record<string, unknown>
+
+  // Named before the schema runs, so the message can say what to write instead of "Invalid input".
+  if (isRecord(raw) && typeof raw.ssl_enable === "boolean") {
+    throw new Error(
+      `runner config: ${abs} ("ssl_enable"): use 1 or 0, not true/false (1 = TLS on, 0 = plain HTTP)`
+    )
+  }
+
+  const parsed = RunnerConfigSchema.safeParse(raw)
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]
+    const at = issue?.path?.length ? ` ("${issue.path.join(".")}")` : ""
+    throw new Error(`runner config: ${abs}${at}: ${issue?.message ?? "schema mismatch"}`)
+  }
+  const doc = parsed.data
+
   const base = dirname(abs)
   const anchor = (value: string) => (isAbsolute(value) ? value : resolve(base, value))
 
-  const templatesRaw = doc.templates
-  const templates: Record<string, TemplateSpec> = {}
-  if (templatesRaw !== undefined) {
-    if (!templatesRaw || typeof templatesRaw !== "object" || Array.isArray(templatesRaw)) {
-      throw new Error('runner config: "templates" must be an object keyed by template name')
+  const sslEnabled = (doc.ssl_enable ?? 1) === 1
+  let sslCrtPath: string | null = null
+  let sslKeyPath: string | null = null
+  if (sslEnabled) {
+    if (!doc.ssl_crt) {
+      throw new Error(`runner config: ${abs} ("ssl_crt"): required when ssl_enable is 1 (or set ssl_enable: 0)`)
     }
-    for (const [name, spec] of Object.entries(templatesRaw as Record<string, unknown>)) {
-      if (!name.trim()) throw new Error('runner config: template names cannot be empty')
-      if (spec && typeof spec === "object" && !Array.isArray(spec)) {
-        const rec = spec as Record<string, unknown>
-        const entry: TemplateSpec = {}
-        if (typeof rec.prescript === "string" && rec.prescript.trim()) {
-          entry.prescript = anchor(rec.prescript.trim())
-        }
-        if (rec.env && typeof rec.env === "object" && !Array.isArray(rec.env)) {
-          const vars: Record<string, string> = {}
-          for (const [key, value] of Object.entries(rec.env as Record<string, unknown>)) {
-            if (typeof value === "string") vars[key] = value
-          }
-          entry.env = vars
-        }
-        templates[name] = entry
-      } else {
-        templates[name] = {}
-      }
+    if (!doc.ssl_key) {
+      throw new Error(`runner config: ${abs} ("ssl_key"): required when ssl_enable is 1 (or set ssl_enable: 0)`)
     }
+    sslCrtPath = anchor(doc.ssl_crt)
+    sslKeyPath = anchor(doc.ssl_key)
   }
 
-  const port = doc.port === undefined ? DEFAULTS.port : Number(doc.port)
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error('runner config: "port" must be an integer between 1 and 65535')
-  }
-  const idleTtlMs = doc.idleTtlMs === undefined ? DEFAULTS.idleTtlMs : Number(doc.idleTtlMs)
-  if (!Number.isFinite(idleTtlMs) || idleTtlMs < 60_000) {
-    throw new Error('runner config: "idleTtlMs" must be at least 60000 (one minute)')
-  }
-  const maxEnvs = doc.maxEnvs === undefined ? DEFAULTS.maxEnvs : Number(doc.maxEnvs)
-  if (!Number.isInteger(maxEnvs) || maxEnvs < 1) {
-    throw new Error('runner config: "maxEnvs" must be a positive integer')
-  }
+  // Blank lines are not shell statements; keeping them would add noise to every command's output for nothing.
+  const beforeScript = (doc.before_script ?? []).map((line) => line.trim()).filter(Boolean)
+  const idleTtlMin = doc.idle_ttl_min ?? DEFAULTS.idleTtlMin
 
   return {
-    host: typeof doc.host === "string" && doc.host.trim() ? doc.host.trim() : DEFAULTS.host,
-    port,
-    certPath: anchor(required(doc.certPath, "certPath")),
-    keyPath: anchor(required(doc.keyPath, "keyPath")),
-    token: required(doc.token, "token"),
-    workspaceRoot: anchor(typeof doc.workspaceRoot === "string" && doc.workspaceRoot.trim() ? doc.workspaceRoot : "workspaces"),
-    idleTtlMs,
-    maxEnvs,
-    templates,
+    listenHost: doc.listen_host ?? DEFAULTS.listenHost,
+    listenPort: doc.listen_port ?? DEFAULTS.listenPort,
+    sslEnabled,
+    sslCrtPath,
+    sslKeyPath,
+    token: doc.token,
+    workspaceRoot: anchor(doc.workspace_root ?? "workspaces"),
+    idleTtlMs: idleTtlMin * 60_000,
+    maxEnvs: doc.max_envs ?? DEFAULTS.maxEnvs,
+    beforeScript,
   }
 }
