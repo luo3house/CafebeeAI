@@ -39,20 +39,23 @@ the cleartext trade-off). Generate the leaf in **Settings → Remote runner → 
 ## Deploy
 
 ```sh
-# 1. Build the single-file bundle (on your dev machine, after `npm install` at the repo root)
+# 1. Build the single-file bundle (the package is standalone: install INSIDE it, never at the repo root)
 cd packages/cafebeeai-runner
-npm run build            # -> dist/runner.mjs (self-contained; only Node >= 22 is required on the host)
+npm install
+npm run build            # -> dist/runner.js (self-contained; only Node >= 22.12 is required on the host)
 
-# 2. Copy to the host
-scp dist/runner.mjs runner.config.yaml leaf.crt leaf.key you@host:~/cafebeeai/
+# 2. Copy to the host (rename the config to the default file name)
+scp dist/runner.js leaf.crt leaf.key you@host:~/cafebeeai/
+scp runner.config.yaml you@host:~/cafebeeai/config.yaml
 
-# 3. On the host
-CONFIG_FILE=~/cafebeeai/runner.config.yaml node ~/cafebeeai/runner.mjs
+# 3. On the host - config defaults to ./config.yaml in the working directory
+cd ~/cafebeeai && node runner.js
+# explicit path still works: CONFIG_FILE=/path/to/runner.config.yaml node runner.js
 ```
 
-The config file is located through the **environment only** — `CONFIG_FILE`, with `CAFEBEEAI_RUNNER_CONFIG` accepted
-as an alias. There are no command-line flags, because a path argument is world-readable in `/proc` and the token
-lives in that file.
+The config file comes from `CONFIG_FILE` (`CAFEBEEAI_RUNNER_CONFIG` accepted as an alias) and defaults to
+`config.yaml` in the current working directory. There are no command-line flags, because a path argument is
+world-readable in `/proc` and the token lives in that file.
 
 `runner.config.example.yaml` documents every key. Summary:
 
@@ -68,8 +71,8 @@ lives in that file.
 | `max_envs` | `4` | concurrent environments; the least recently used idle one is evicted |
 | `before_script` | `[]` | shell lines prepended to **every** exec |
 
-Relative paths resolve against the config file's own directory. YAML is a superset of JSON, so an old
-`runner.config.json` still loads unchanged — but write new files as YAML.
+Relative paths resolve against the config file's own directory. The config is YAML — see
+`runner.config.example.yaml`.
 
 ## `before_script`
 

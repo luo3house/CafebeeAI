@@ -2,12 +2,13 @@
  * cafebeeai-runner entry point.
  *
  * Usage:
- *   CONFIG_FILE=/path/to/runner.config.yaml cafebeeai-runner
- *   CAFEBEEAI_RUNNER_CONFIG=/path/to/runner.config.yaml cafebeeai-runner
+ *   node dist/runner.js                                # reads ./config.yaml (current working directory)
+ *   CONFIG_FILE=/path/to/runner.config.yaml node dist/runner.js
+ *   CAFEBEEAI_RUNNER_CONFIG=... node dist/runner.js    # accepted as an alias
  *
- * The config file is located through the environment only - there are no flags. A file path on the command line is
- * world-readable in `/proc`, and the token plus the TLS paths are exactly the kind of value that should not show up
- * there. `CONFIG_FILE` is the documented name; `CAFEBEEAI_RUNNER_CONFIG` remains as an alias.
+ * There are no command-line flags: a file path on the command line is world-readable in `/proc`, and the token
+ * plus the TLS paths are exactly the kind of value that should not show up there. `CONFIG_FILE` is the documented
+ * name; `CAFEBEEAI_RUNNER_CONFIG` remains an alias.
  *
  * Startup order matters: the config and (when TLS is on) the leaf pair are validated BEFORE the port is bound, so a
  * misconfigured host fails with a readable message instead of a half-listening server.
@@ -21,18 +22,7 @@ import { loadConfig, configPathFromEnv } from "./config.js"
 import { startServer } from "./server.js"
 
 async function main(): Promise<void> {
-  const configPath = configPathFromEnv()
-  if (!configPath) {
-    console.error(
-      "cafebeeai-runner: a config file is required.\n" +
-        "  CONFIG_FILE=./runner.config.yaml cafebeeai-runner\n" +
-        "  (CAFEBEEAI_RUNNER_CONFIG is accepted as an alias)"
-    )
-    process.exitCode = 2
-    return
-  }
-
-  const config = await loadConfig(configPath)
+  const config = await loadConfig(configPathFromEnv())
   const running = await startServer(config)
   const scheme = config.sslEnabled ? "https" : "http"
   console.log(

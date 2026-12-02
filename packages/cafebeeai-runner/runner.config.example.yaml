@@ -1,12 +1,10 @@
 # cafebeeai-runner configuration
 #
-# Loaded from the file named by the CONFIG_FILE environment variable:
+# Located by the CONFIG_FILE environment variable (CAFEBEEAI_RUNNER_CONFIG accepted as an alias),
+# defaulting to config.yaml in the current working directory:
 #
-#   CONFIG_FILE=./runner.config.yaml node runner.mjs
+#   CONFIG_FILE=./runner.config.yaml node runner.js
 #
-# CAFEBEEAI_RUNNER_CONFIG is accepted as an alias for CONFIG_FILE.
-#
-# YAML is a superset of JSON, so an old runner.config.json still loads unchanged - but the examples below are YAML.
 # Relative paths resolve against THIS FILE's directory, so the config, the leaf pair and workspaces/ can be moved
 # around as one folder.
 

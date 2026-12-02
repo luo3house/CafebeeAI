@@ -1,13 +1,10 @@
 /**
- * Runner configuration: ONE flat YAML document, located by the `CONFIG_FILE` environment variable.
+ * Runner configuration: ONE flat YAML document.
  *
- * Why env + file rather than flags: the token and the TLS paths are long strings the human pastes once, and a file
- * keeps them out of `ps`/`/proc` (command line arguments are world-readable). The variable is named generically
- * because that is what the deployment story asks for; `CAFEBEEAI_RUNNER_CONFIG` stays as an alias so nothing that
- * already exported the old name breaks.
- *
- * YAML is a superset of JSON, so `yaml.parse` also eats the old `runner.config.json` files - that compatibility is a
- * property of the parser, not a code path, and it is documented rather than special-cased.
+ * Location order: the `CONFIG_FILE` environment variable, then its `CAFEBEEAI_RUNNER_CONFIG` alias, then the
+ * default `config.yaml` in the current working directory. Why env + file rather than flags: the token and the TLS
+ * paths are long strings the human pastes once, and a file path on the command line is world-readable in `/proc`.
+ * The default name means `npm run dev` and `node dist/runner.js` just work from the directory holding the config.
  *
  * Paths resolve relative to the CONFIG FILE's own directory, so the human can move `runner.config.yaml`, the leaf
  * pair and `workspaces/` around as one folder.
@@ -41,12 +38,19 @@ export interface RunnerConfig {
 /** Checked in this order; the first non-empty value wins. */
 export const CONFIG_ENV_VARS = ["CONFIG_FILE", "CAFEBEEAI_RUNNER_CONFIG"] as const
 
-export function configPathFromEnv(env: NodeJS.ProcessEnv = process.env): string | null {
+/** Default config file name, resolved against the process working directory when no env var is set. */
+export const DEFAULT_CONFIG_FILE = "config.yaml"
+
+/**
+ * The config path to load: `CONFIG_FILE`, then `CAFEBEEAI_RUNNER_CONFIG`, then `<cwd>/config.yaml`.
+ * Never null - a missing default file is reported by `loadConfig` with the absolute path it looked at.
+ */
+export function configPathFromEnv(env: NodeJS.ProcessEnv = process.env): string {
   for (const key of CONFIG_ENV_VARS) {
     const value = env[key]?.trim()
     if (value) return value
   }
-  return null
+  return resolve(DEFAULT_CONFIG_FILE)
 }
 
 /**
@@ -91,14 +95,18 @@ export async function loadConfig(configPath: string): Promise<RunnerConfig> {
   try {
     text = await readFile(abs, "utf8")
   } catch (err) {
-    throw new Error(`runner config: cannot read ${abs}: ${(err as Error).message}`)
+    const hint =
+      (err as NodeJS.ErrnoException).code === "ENOENT"
+        ? ` (set CONFIG_FILE to the config path, or place ${DEFAULT_CONFIG_FILE} in the working directory)`
+        : ""
+    throw new Error(`runner config: cannot read ${abs}: ${(err as Error).message}${hint}`)
   }
 
   let raw: unknown
   try {
     raw = parseYaml(text)
   } catch (err) {
-    throw new Error(`runner config: ${abs} is not valid YAML or JSON: ${(err as Error).message}`)
+    throw new Error(`runner config: ${abs} is not valid YAML: ${(err as Error).message}`)
   }
 
   // Named before the schema runs, so the message can say what to write instead of "Invalid input".
