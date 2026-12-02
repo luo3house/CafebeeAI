@@ -4,5 +4,5 @@
     "types": []
   },
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["**/node_modules", "**/Pods", "scripts/**", "src/vendor/**"]
+  "exclude": ["**/node_modules", "**/Pods", "scripts/**", "src/vendor/**", "packages/cafebeeai-runner"]
 }

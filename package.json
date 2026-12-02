@@ -12,7 +12,9 @@
     "build:web": "webpack --mode production --config webpack.config.js",
     "lint": "eslint . --quiet",
     "tsc": "tsc --noEmit",
-    "debug:fs": "tsx scripts/dev-sandbox-server.ts"
+    "debug:fs": "tsx scripts/dev-sandbox-server.ts",
+    "build:runner": "npm --prefix packages/cafebeeai-runner run build",
+    "typecheck:runner": "npm --prefix packages/cafebeeai-runner run typecheck"
   },
   "dependencies": {
     "@dr.pogodin/react-native-fs": "~2.40.4",
