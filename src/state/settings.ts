@@ -76,7 +76,7 @@ export async function hydrateAppSettings(): Promise<void> {
  * Transfer apply (rule 38 `v1/app_settings`): assigns only the keys the document carries (partial tolerance,
  * same philosophy as config.yaml rule 8). Every applied setter writes through to disk. Returns silently;
  * schema gating already happened in the transfer module. `completion_notifications` is NEVER applied here:
- * enabling it requires the interactive opt-in (confirm dialog + POST_NOTIFICATIONS ask, settings.screen),
+ * enabling it requires the interactive opt-in (confirm dialog + POST_NOTIFICATIONS ask, background-notifications.screen),
  * so a backup value (either state) is ignored and the local toggle keeps its own state.
  * `runner_enabled` is skipped for the same reason (rule 40): turning it on is the user's explicit acceptance of
  * "project files leave this device and arbitrary commands run on a remote machine", which must be a local act.

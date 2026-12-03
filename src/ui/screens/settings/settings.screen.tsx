@@ -1,26 +1,19 @@
 /**
- * Settings page: Provider management / default reasoning display mode / tool approval / theme / projects / about.
+ * Settings home — a pure index page (second-level structure): seven direct entries first, then four
+ * grouped entries that push their preference controls onto second-level screens (Appearance / Approval /
+ * Background & notifications / Remote runner). The Data & backup section and its full-app YAML transfer
+ * dialogs (rule 38) stay mounted here. No preference controls are inlined on this page.
  */
-import React, { useState } from "react"
-import { Platform, PermissionsAndroid, ScrollView, StyleSheet, View } from "react-native"
-import { List, Divider, RadioButton, Switch } from "react-native-paper"
+import React from "react"
+import { ScrollView, StyleSheet } from "react-native"
+import { List, Divider } from "react-native-paper"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
-import { useSnapshot } from "valtio"
-import { settings, setThemeMode, setReasoningMode, setAutoApproveWrites, setFontScale, setCompletionNotifications, setRunnerEnabled, FONT_SCALE_PRESETS, type ThemeMode } from "../../../state/settings"
-
-import { ConfirmDialog } from "../../components/confirm-dialog"
 import { useYamlTransfer } from "../../components/yaml-transfer"
 import { ALL_KINDS } from "../../../core/transfer"
-import { showNotice } from "../../../state/notice"
-import { cancelAllNotifications, notificationsAllowed } from "../../../state/notifications"
 import Config from "react-native-config"
 
 export function SettingsScreen({ navigation }: { navigation: any }) {
-  const snap = useSnapshot(settings)
   const insets = useSafeAreaInsets()
-  const [confirmAuto, setConfirmAuto] = useState(false)
-  const [confirmNotifications, setConfirmNotifications] = useState(false)
-  const [confirmRunner, setConfirmRunner] = useState(false)
 
   // Full-app transfer (rule 38): the one surface that imports/exports EVERY kind in one stream.
   const backup = useYamlTransfer({
@@ -35,61 +28,9 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
       "Apply a full or partial v1/* backup: every document whose kind this app knows is routed to its registry (the kind pages can also import single-kind streams on their own). Ids are preserved whenever they are free.",
   })
 
-  const toggleAutoApprove = (next: boolean) => {
-    if (next) setConfirmAuto(true)
-    else setAutoApproveWrites(false)
-  }
-
-  /** Opt-in flow (rule: switch default off): explain → Android runtime permission → enable. Denial bounces the switch back off. */
-  const enableNotifications = async () => {
-    setConfirmNotifications(false)
-    try {
-      if (Platform.OS === "android" && Number(Platform.Version) >= 33) {
-        const result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS)
-        if (result !== PermissionsAndroid.RESULTS.GRANTED) {
-          showNotice(
-            "Notification permission was denied. You can retry the switch, or allow notifications in system settings.",
-            { title: "Permission denied" }
-          )
-          return
-        }
-      }
-      if (!(await notificationsAllowed())) {
-        showNotice(
-          "Notification permission was denied. You can retry the switch, or allow notifications in system settings.",
-          { title: "Permission denied" }
-        )
-        return
-      }
-      setCompletionNotifications(true)
-    } catch (err: any) {
-      showNotice(String(err?.message ?? err), { title: "Notifications unavailable" })
-    }
-  }
-
-  const toggleNotifications = (next: boolean) => {
-    if (next) {
-      setConfirmNotifications(true)
-      return
-    }
-    setCompletionNotifications(false)
-    cancelAllNotifications()
-  }
-
-  const toggleRunner = (next: boolean) => {
-    if (next) setConfirmRunner(true)
-    else setRunnerEnabled(false)
-  }
-
-  const fontPresets = [
-    { scale: FONT_SCALE_PRESETS[0], label: "Small" },
-    { scale: FONT_SCALE_PRESETS[1], label: "Default" },
-    { scale: FONT_SCALE_PRESETS[2], label: "Large" },
-    { scale: FONT_SCALE_PRESETS[3], label: "Extra large" },
-  ]
-
   return (
     <ScrollView style={styles.screen} contentContainerStyle={{ paddingBottom: insets.bottom }}>
+      {/* Direct entries — order, copy, icons and the APP_DEBUG gate are unchanged. */}
       <List.Section>
         <List.Item
           style={styles.listItem}
@@ -155,136 +96,38 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         />
       </List.Section>
 
+      {/* Grouped entries — pure purpose copy (no value summary); each pushes its second-level screen. */}
       <List.Section>
-        <List.Subheader>Theme</List.Subheader>
-        <RadioButton.Group onValueChange={(v) => setThemeMode(v as ThemeMode)} value={snap.themeMode}>
-          <RadioButton.Item style={styles.radioRow} label="System" value="system" />
-          <RadioButton.Item style={styles.radioRow} label="Newsprint" value="newsprint" />
-          <RadioButton.Item style={styles.radioRow} label="Light" value="light" />
-          <RadioButton.Item style={styles.radioRow} label="Dark" value="dark" />
-        </RadioButton.Group>
-      </List.Section>
-
-      <List.Section>
-        <List.Subheader>Default reasoning display mode</List.Subheader>
-        <RadioButton.Group onValueChange={(v) => setReasoningMode(v as "min" | "inline" | "scroll" | "full")} value={snap.reasoningMode}>
-          <RadioButton.Item style={styles.radioRow} label="Minimize (default, shows only the character count)" value="min" />
-          <RadioButton.Item style={styles.radioRow} label="Expand all (shows the full reasoning inline)" value="inline" />
-          <RadioButton.Item style={styles.radioRow} label="Scroll (height-limited view, auto-scrolls to the latest)" value="scroll" />
-          <RadioButton.Item style={styles.radioRow} label="Full page (tap to open a full-screen page)" value="full" />
-        </RadioButton.Group>
-      </List.Section>
-
-      <List.Section>
-        <List.Subheader>Font size</List.Subheader>
-        <RadioButton.Group onValueChange={(v) => setFontScale(Number(v))} value={String(snap.fontScale)}>
-          {fontPresets.map((p) => (
-            <RadioButton.Item key={p.scale} style={styles.radioRow} label={`${p.label} (${Math.round(p.scale * 100)}%)`} value={String(p.scale)} />
-          ))}
-        </RadioButton.Group>
-      </List.Section>
-
-      <List.Section>
-        <List.Subheader>Tool approval</List.Subheader>
         <List.Item
           style={styles.listItem}
-          title="Auto-approve writes"
-          description="When on, AI file writes/edits/downloads run without per-step confirmation"
+          title="Appearance"
+          description="Theme, reasoning display mode, and font size"
+          left={(p) => <List.Icon {...p} icon="palette-outline" />}
+          onPress={() => navigation.navigate("SettingsAppearance")}
+        />
+        <Divider />
+        <List.Item
+          style={styles.listItem}
+          title="Approval"
+          description="Let AI file writes run without per-step confirmation"
           left={(p) => <List.Icon {...p} icon="shield-check-outline" />}
-          onPress={() => toggleAutoApprove(!snap.autoApproveWrites)}
-          right={() => (
-            <View style={styles.switchWrap}>
-              <Switch value={snap.autoApproveWrites} onValueChange={toggleAutoApprove} />
-            </View>
-          )}
+          onPress={() => navigation.navigate("SettingsApproval")}
         />
-        <ConfirmDialog
-          visible={confirmAuto}
-          title="Enable auto-approve?"
-          body="AI file writes, edits, and URL downloads will run automatically without asking each time. Judge risky operations yourself; the choice is kept across restarts."
-          confirmLabel="Enable"
-          danger
-          onConfirm={() => {
-            setAutoApproveWrites(true)
-            setConfirmAuto(false)
-          }}
-          onCancel={() => setConfirmAuto(false)}
-        />
-      </List.Section>
-
-      <List.Section>
-        <List.Subheader>Background & notifications</List.Subheader>
+        <Divider />
         <List.Item
           style={styles.listItem}
-          title="Completion notifications"
-          description="Notify when replies finish in the background"
+          title="Background & notifications"
+          description="Completion notifications and battery optimization"
           left={(p) => <List.Icon {...p} icon="bell-outline" />}
-          onPress={() => toggleNotifications(!snap.completionNotifications)}
-          right={() => (
-            <View style={styles.switchWrap}>
-              <Switch value={snap.completionNotifications} onValueChange={toggleNotifications} />
-            </View>
-          )}
+          onPress={() => navigation.navigate("SettingsBackground")}
         />
         <Divider />
         <List.Item
           style={styles.listItem}
-          title="Battery optimization"
-          description="Keep background replies alive"
-          left={(p) => <List.Icon {...p} icon="battery-heart-variant" />}
-          onPress={() => navigation.navigate("BatteryOptimization")}
-        />
-        <ConfirmDialog
-          visible={confirmNotifications}
-          title="Enable notifications?"
-          body="You'll get a notification when a reply finishes or needs your attention while CafebeeAI is in the background. Android will ask for permission next."
-          confirmLabel="Continue"
-          onConfirm={() => void enableNotifications()}
-          onCancel={() => setConfirmNotifications(false)}
-        />
-      </List.Section>
-
-      <List.Section>
-        <List.Subheader>Remote runner</List.Subheader>
-        <List.Item
-          style={styles.listItem}
-          title="Remote runner (experimental)"
-          description="Let the AI upload code to a machine you own, run commands there, and bring results back"
+          title="Remote runner"
+          description="Run commands on a machine you own (experimental)"
           left={(p) => <List.Icon {...p} icon="server-network" />}
-          onPress={() => toggleRunner(!snap.runnerEnabled)}
-          right={() => (
-            <View style={styles.switchWrap}>
-              <Switch value={snap.runnerEnabled} onValueChange={toggleRunner} />
-            </View>
-          )}
-        />
-        <Divider />
-        <List.Item
-          style={styles.listItem}
-          title="Runner Management"
-          description="Endpoints, tags and access tokens; the AI picks one by id"
-          left={(p) => <List.Icon {...p} icon="server" />}
-          onPress={() => navigation.navigate("Runners")}
-        />
-        <Divider />
-        <List.Item
-          style={styles.listItem}
-          title="Runner CA"
-          description="Sign leaf certificates for https runners; the CA key never leaves this device"
-          left={(p) => <List.Icon {...p} icon="shield-key-outline" />}
-          onPress={() => navigation.navigate("RunnerCa")}
-        />
-        <ConfirmDialog
-          visible={confirmRunner}
-          title="Enable the remote runner?"
-          body="Project files you choose will leave this device and be sent to a runner endpoint you configure, where shell commands run with no isolation or resource limits - a command can exhaust that machine. A runner machine is a temporary workbench on hardware you own, not a sandbox. Bring results back into the project only after approving the file list."
-          confirmLabel="Enable"
-          danger
-          onConfirm={() => {
-            setRunnerEnabled(true)
-            setConfirmRunner(false)
-          }}
-          onCancel={() => setConfirmRunner(false)}
+          onPress={() => navigation.navigate("SettingsRunner")}
         />
       </List.Section>
 
@@ -315,6 +158,4 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   listItem: { minHeight: 44, paddingVertical: 2 },
-  radioRow: { paddingVertical: 3 },
-  switchWrap: { justifyContent: "center", marginRight: 4 },
 })
