@@ -20,7 +20,7 @@
  * re-issuing is local and free.
  */
 import { z } from "zod"
-import { DEDUCTED, isDeducted, renderStream, type ApplyOutcome } from "./transfer"
+import { DEDUCTED, isDeducted, renderStream, type KindValidation } from "./transfer"
 import { kRunnerCaStore } from "./runner-ca"
 import { CA_NAME_MAX } from "./runner-ca"
 import { commonNameFromCertPem, privateKeyB64FromPem } from "./runner-tls"
@@ -63,7 +63,7 @@ export async function renderTlsCaYaml(includeSecrets: boolean): Promise<string> 
  * Validate one `v1/tls_ca` document and return an apply thunk.
  * Only ONE CA can exist: this is a singleton document (several in one stream apply in order, last one wins).
  */
-export function tlsCaTransfer(spec: unknown): { apply?: () => Promise<ApplyOutcome>; message?: string } {
+export function tlsCaTransfer(spec: unknown): KindValidation {
   const parsed = TlsCaSpecSchema.safeParse(spec)
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
@@ -95,6 +95,8 @@ export function tlsCaTransfer(spec: unknown): { apply?: () => Promise<ApplyOutco
   }
 
   return {
+    // Singleton: a CA already on this device means this document overwrites it
+    plan: () => (kRunnerCaStore().hasCa() ? "update" : "create"),
     apply: async () => {
       const store = kRunnerCaStore()
       const existed = store.hasCa()

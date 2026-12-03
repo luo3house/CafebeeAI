@@ -11,7 +11,7 @@
  */
 import { z } from "zod"
 import { isBuiltinSystemPromptId, kSystemPromptStore, SYSTEM_PROMPT_NAME_MAX } from "./system-prompts"
-import { KIND_SYSTEM_PROMPT, ID_RE, renderStream } from "./transfer"
+import { KIND_SYSTEM_PROMPT, ID_RE, renderStream, type KindValidation } from "./transfer"
 
 export const SYSTEM_PROMPT_DOC_KIND = KIND_SYSTEM_PROMPT
 
@@ -37,7 +37,7 @@ export function renderSystemPromptsYaml(): string {
 }
 
 /** Registry entry: schema check + self-contained apply thunk. */
-export function promptTransfer(spec: unknown): { apply?: () => Promise<"created" | "updated">; message?: string } {
+export function promptTransfer(spec: unknown): KindValidation {
   const parsed = promptSpecSchema.safeParse(spec)
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
@@ -46,6 +46,8 @@ export function promptTransfer(spec: unknown): { apply?: () => Promise<"created"
   }
   const data: PromptSpec = parsed.data
   return {
+    // A builtin id can never match a stored row (apply rejects it), so it plans as create
+    plan: () => (data.id && !isBuiltinSystemPromptId(data.id) && kSystemPromptStore().get(data.id) ? "update" : "create"),
     apply: async () => {
       const store = kSystemPromptStore()
       if (data.id && isBuiltinSystemPromptId(data.id)) {

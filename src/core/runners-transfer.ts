@@ -13,7 +13,7 @@
  * `template` does not exist any more: an environment is created empty and `before_script` is host configuration.
  */
 import { z } from "zod"
-import { DEDUCTED, ID_RE, isDeducted, KIND_RUNNER, renderStream } from "./transfer"
+import { DEDUCTED, ID_RE, isDeducted, KIND_RUNNER, renderStream, type KindValidation } from "./transfer"
 import { kRunnerRegistry, RUNNER_NAME_MAX, RUNNER_TAG_MAX, RUNNER_TAGS_MAX, normalizeTags } from "./runners"
 
 export const RUNNER_DOC_KIND = KIND_RUNNER
@@ -58,7 +58,7 @@ export async function renderRunnersYaml(includeSecrets: boolean): Promise<string
   return renderStream(docs)
 }
 
-export function runnerTransfer(spec: unknown): { apply?: () => Promise<"created" | "updated">; message?: string } {
+export function runnerTransfer(spec: unknown): KindValidation {
   const parsed = runnerSpecSchema.safeParse(spec)
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
@@ -74,6 +74,7 @@ export function runnerTransfer(spec: unknown): { apply?: () => Promise<"created"
   const token = realSecret(data.token)
 
   return {
+    plan: () => (data.id && kRunnerRegistry().get(data.id) ? "update" : "create"),
     apply: async () => {
       const registry = kRunnerRegistry()
       const existing = data.id ? registry.get(data.id) : undefined

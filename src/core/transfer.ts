@@ -18,8 +18,9 @@
  *
  * This module holds only the envelope, the sentinel, staging/reading and the router. The seven kind modules
  * (providers-transfer / git-cred-transfer / prompts-transfer / skills-transfer / app-settings / runner-tls-transfer /
- * runners-transfer) import these primitives and export a self-validating `apply(raw)` thunk with no back-reference
- * into this file. The registry (src/core/transfer-registry.ts) assembles them and owns the stream renderers.
+ * runners-transfer) import these primitives and export a self-validating `validate(raw)` result — a side-effect-free
+ * `plan()` (create/update verdict for the import confirm dialog) + an `apply()` thunk — with no back-reference into
+ * this file. The registry (src/core/transfer-registry.ts) assembles them and owns the stream renderers.
  */
 import YAML from "yaml"
 import ReactNativeBlobUtil from "react-native-blob-util"
@@ -91,16 +92,21 @@ export function isSupportedKind(kind: unknown): kind is string {
  */
 export type ApplyOutcome = "created" | "updated" | { result: "created" | "updated"; warning?: string }
 
-/** Split an outcome into the counter value and its optional warning (both loop call sites do exactly this). */
+/** Split an outcome into the counter value and its optional warning (the apply loop in transfer-registry). */
 export function readOutcome(outcome: ApplyOutcome): { result: "created" | "updated"; warning?: string } {
   return typeof outcome === "string" ? { result: outcome } : outcome
 }
+
+/** Verdict for the import confirm dialog: does applying this document CREATE a new entry or UPDATE an existing one? */
+export type PlanVerdict = "create" | "update"
 
 /** A validated document + enough context to label errors and route application. */
 export interface LoadedDoc {
   index: number
   kind: string
   apply: () => Promise<ApplyOutcome>
+  /** Side-effect-free create/update classification, evaluated lazily (at confirm-dialog open) — see planCounts. */
+  plan?: () => PlanVerdict
 }
 
 export interface LoadedStream {
@@ -110,13 +116,25 @@ export interface LoadedStream {
   errors: string[]
 }
 
+export interface KindValidation {
+  apply?: () => Promise<ApplyOutcome>
+  /**
+   * Side-effect-free create/update classification (registry id lookup / singleton probe) — never writes,
+   * never throws. The confirm dialog evaluates it when it opens, so the counts reflect the registries the
+   * user is looking at rather than the moment the stream was parsed.
+   */
+  plan?: () => PlanVerdict
+  message?: string
+}
+
 /**
  * The registry wires every kind into this shape: `validate` performs the schema check and, when the document
- * is usable, returns a self-contained `apply` thunk (typed spec already captured) — the engine never re-parses.
+ * is usable, returns a self-contained `apply` thunk (typed spec already captured) + an optional side-effect-free
+ * `plan()` verdict for the import confirm dialog — the engine never re-parses.
  * A returned `message` is an entry-level error (document skipped + reported), not a file-level failure.
  */
 export interface KindAdapter {
-  validate(spec: unknown): { apply?: () => Promise<ApplyOutcome>; message?: string }
+  validate(spec: unknown): KindValidation
 }
 
 /**
@@ -162,32 +180,26 @@ export function loadStream(text: string, accept: (kind: string) => boolean, modu
       continue
     }
     const apply = result.apply
-    docs.push({ index: idx, kind, apply })
+    const plan = result.plan
+    docs.push(plan ? { index: idx, kind, apply, plan } : { index: idx, kind, apply })
   }
 
   return { docs, skipped, errors }
 }
 
 /**
- * Run the precheck pass and, only if the stream survived (no abort), apply every valid document in order.
- * Returns the report (created/updated/skipped/errors) - callers surface errors>0 in a dialog, else a toast.
+ * Count create/update WITHOUT applying anything — evaluated when the confirm dialog opens (not at parse
+ * time), so the numbers reflect the registries the user is looking at. A document without a plan thunk
+ * counts as create (every live kind supplies one; the fallback only exists for hypothetical future adapters).
  */
-export async function importStreamText(text: string, accept: (kind: string) => boolean, modules: Record<string, KindAdapter>): Promise<TransferReport> {
-  const loaded = await loadStream(text, accept, modules)
-  const report: TransferReport = { created: 0, updated: 0, skipped: loaded.skipped, errors: [...loaded.errors] }
+export function planCounts(loaded: LoadedStream): { toCreate: number; toUpdate: number } {
+  let toCreate = 0
+  let toUpdate = 0
   for (const doc of loaded.docs) {
-    const label = `document #${doc.index + 1} (${doc.kind})`
-    try {
-      const { result, warning } = readOutcome(await doc.apply())
-      if (result === "created") report.created++
-      else report.updated++
-      // A warning still counts as applied - it is surfaced, never swallowed, and never fails the document.
-      if (warning) report.errors.push(`${label}: ${warning}`)
-    } catch (err: any) {
-      report.errors.push(`${label}: ${String(err?.message ?? err)}`)
-    }
+    if (doc.plan?.() === "update") toUpdate++
+    else toCreate++
   }
-  return report
+  return { toCreate, toUpdate }
 }
 
 /** Render `{ kind, spec }` documents into a `---`-separated stream (export-side shape of loadStream). */

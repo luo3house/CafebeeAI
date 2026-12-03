@@ -25,10 +25,10 @@ import {
   KIND_SYSTEM_PROMPT,
   KIND_TLS_CA,
   loadStream,
-  importStreamText,
   readOutcome,
   renderStream,
   type KindAdapter,
+  type KindValidation,
   type LoadedStream,
   type TransferReport,
 } from "./transfer"
@@ -53,6 +53,7 @@ export {
   KIND_TLS_CA,
   KIND_RUNNER,
   ALL_KINDS,
+  planCounts,
   renderStream,
   readOutcome,
   stageTransferYaml,
@@ -77,7 +78,7 @@ export const TRANSFER_MODULES: Record<string, KindAdapter> = {
   [KIND_RUNNER]: { validate: runnerTransfer },
 }
 
-function appSettingsTransfer(spec: unknown): { apply?: () => Promise<"created" | "updated">; message?: string } {
+function appSettingsTransfer(spec: unknown): KindValidation {
   const parsed = AppSettingsSpecSchema.safeParse(spec)
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
@@ -99,6 +100,8 @@ function appSettingsTransfer(spec: unknown): { apply?: () => Promise<"created" |
     }
   }
   return {
+    // Singleton: app settings always overwrite the current ones (the import act is the confirmation, rule 38)
+    plan: () => "update",
     apply: async () => {
       applyImportedAppSettings(data)
       return "updated"
@@ -128,27 +131,29 @@ export async function renderAcceptedYaml(accepted: readonly string[], includeSec
   return parts.join("")
 }
 
-/** File-path import (the flow that reports): never throws for document-level problems (TransferAbortError for structural ones). */
-export function importYamlFor(accepted: readonly string[], text: string): Promise<TransferReport> {
-  const accept = (kind: string) => accepted.includes(kind)
-  return importStreamText(text, accept, TRANSFER_MODULES)
-}
-
-/** Side-effect-free precheck for the TextEditor validate step (returns parsed docs for onSave). */
+/** Side-effect-free precheck for the TextEditor validate step and the file flow (returns parsed docs). */
 export function precheckYamlFor(accepted: readonly string[], text: string): LoadedStream {
   const accept = (kind: string) => accepted.includes(kind)
   return loadStream(text, accept, TRANSFER_MODULES)
 }
 
-/** Apply a precheck result (validate already accepted the kinds — same modules, same order). */
-export async function applyLoaded(loaded: LoadedStream): Promise<TransferReport> {
+/**
+ * Apply a precheck result (validate already accepted the kinds — same modules, same order).
+ * `skipUpdates` (the confirm dialog's "Import, skip existing" mode) drops every document whose plan says
+ * it would UPDATE an existing entry; those count as skipped so the outcome toast accounts for them.
+ */
+export async function applyLoaded(loaded: LoadedStream, opts?: { skipUpdates?: boolean }): Promise<TransferReport> {
   const report: TransferReport = { created: 0, updated: 0, skipped: loaded.skipped, errors: [...loaded.errors] }
   for (const doc of loaded.docs) {
+    if (opts?.skipUpdates && doc.plan?.() === "update") {
+      report.skipped++
+      continue
+    }
     try {
       const { result, warning } = readOutcome(await doc.apply())
       if (result === "created") report.created++
       else report.updated++
-      // Same contract as importStreamText: a warning is applied-but-reported, never a hard failure.
+      // Same contract as the engine loop: a warning is applied-but-reported, never a hard failure.
       if (warning) report.errors.push(`document #${doc.index + 1} (${doc.kind}): ${warning}`)
     } catch (err: any) {
       report.errors.push(`document #${doc.index + 1} (${doc.kind}): ${String(err?.message ?? err)}`)
