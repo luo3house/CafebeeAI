@@ -24,7 +24,6 @@ import { FilePreviewScreen } from "../ui/screens/projects/file-preview.screen"
 import { TextEditorScreen } from "../ui/screens/shared/text-editor.screen"
 import type { TextEditorParams } from "../core/text-editor"
 import { SettingsScreen } from "../ui/screens/settings/settings.screen"
-import { SettingsAppearanceScreen } from "../ui/screens/settings/appearance.screen"
 import { SettingsApprovalScreen } from "../ui/screens/settings/approval.screen"
 import { SettingsBackgroundScreen } from "../ui/screens/settings/background-notifications.screen"
 import { SettingsRunnerScreen } from "../ui/screens/settings/remote-runner.screen"
@@ -67,7 +66,6 @@ export type RootStackParamList = {
   FilePreview: { name: string; path: string }
   TextEditor: TextEditorParams
   SettingsHome: undefined
-  SettingsAppearance: undefined
   SettingsApproval: undefined
   SettingsBackground: undefined
   SettingsRunner: undefined
@@ -187,10 +185,9 @@ export function RootNavigator() {
         <Stack.Screen name="FilePreview" component={FilePreviewScreen} options={{ title: "File Preview" }} />
         <Stack.Screen name="TextEditor" component={TextEditorScreen} options={{ title: "Edit" }} />
         <Stack.Screen name="SettingsHome" component={SettingsScreen} options={{ title: "Settings" }} />
-        <Stack.Screen name="SettingsAppearance" component={SettingsAppearanceScreen} options={{ title: "Appearance" }} />
         <Stack.Screen name="SettingsApproval" component={SettingsApprovalScreen} options={{ title: "Approval" }} />
-        <Stack.Screen name="SettingsBackground" component={SettingsBackgroundScreen} options={{ title: "Background & notifications" }} />
-        <Stack.Screen name="SettingsRunner" component={SettingsRunnerScreen} options={{ title: "Remote runner" }} />
+        <Stack.Screen name="SettingsBackground" component={SettingsBackgroundScreen} options={{ title: "Background & Notifications" }} />
+        <Stack.Screen name="SettingsRunner" component={SettingsRunnerScreen} options={{ title: "Remote Runner" }} />
         <Stack.Screen name="Providers" component={ProvidersScreen} options={{ title: "Providers" }} />
         <Stack.Screen name="ProviderForm" component={ProviderFormScreen} options={{ title: "Provider Setup" }} />
         <Stack.Screen name="About" component={AboutScreen} options={{ title: "About" }} />

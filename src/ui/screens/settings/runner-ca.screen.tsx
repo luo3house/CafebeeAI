@@ -1,5 +1,5 @@
 /**
- * Runner CA (Settings > Remote runner > Runner CA): the app-owned CA plus the leaves it signs (rule 40).
+ * Runner CA (Settings > Remote Runner > Runner CA): the app-owned CA plus the leaves it signs (rule 40).
  *
  * Layout: a CA card (subject / validity / state + [Generate CA] or [Re-sign all…] explained inline), then the leaf
  * list with header `+`. The CA private key never leaves the device and never appears on this page - it is only

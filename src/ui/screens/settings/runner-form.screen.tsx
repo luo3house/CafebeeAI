@@ -1,5 +1,5 @@
 /**
- * Runner form (Settings > Remote runner > Runner Management > row / +): create, edit and delete ONE endpoint.
+ * Runner form (Settings > Remote Runner > Runner Management > row / +): create, edit and delete ONE endpoint.
  *
  * A full screen rather than a dialog, matching the repo's convention for multi-field forms (ProviderForm /
  * GitRemote): four inputs, a connection test and a destructive action do not fit a dialog without scrolling.

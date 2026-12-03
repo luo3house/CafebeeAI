@@ -763,7 +763,7 @@ export function buildTools(projectId: string): ToolDef[] {
         }
         const items = kRunnerRegistry().list()
         if (!items.length) {
-          return { ok: false, error: "No runner is configured. Add one in Settings > Remote runner > Runner Management." }
+          return { ok: false, error: "No runner is configured. Add one in Settings > Remote Runner > Runner Management." }
         }
         const runners = await Promise.all(
           items.map(async (item) => {

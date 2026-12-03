@@ -1,5 +1,5 @@
 /**
- * Second-level "Background & notifications" screen (Settings > Background & notifications): the
+ * Second-level "Background & Notifications" screen (Settings > Background & Notifications): the
  * completion-notifications opt-in switch (explain -> Android runtime permission -> enable; denial
  * bounces the switch back off) and the battery-optimization entry — moved verbatim out of the Settings
  * home page (rule 39, zero behavior change). No inner subheader: the section name equals the page title.

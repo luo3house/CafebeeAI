@@ -98,7 +98,7 @@ export function resolveRunner(runnerId: string): ResolveRunnerResult {
     return {
       ok: false,
       code: "net_unreachable",
-      error: "No runner is configured. Add one in Settings > Remote runner > Runner Management.",
+      error: "No runner is configured. Add one in Settings > Remote Runner > Runner Management.",
     }
   }
   const found = registry.resolve(runnerId)

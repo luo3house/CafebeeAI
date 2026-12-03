@@ -33,7 +33,7 @@ Two transports, chosen by `ssl_enable`:
 the reverse) is visible instead of looking like a mysterious handshake failure.
 
 Changing the runner's IP means **re-issuing the leaf** in the app (or switching that endpoint to `http://`, accepting
-the cleartext trade-off). Generate the leaf in **Settings → Remote runner → Runner CA** and copy the PEM pair into
+the cleartext trade-off). Generate the leaf in **Settings → Remote Runner → Runner CA** and copy the PEM pair into
 `leaf.crt` / `leaf.key`.
 
 ## Deploy

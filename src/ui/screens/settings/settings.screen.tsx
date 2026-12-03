@@ -1,19 +1,30 @@
 /**
- * Settings home — a pure index page (second-level structure): seven direct entries first, then four
- * grouped entries that push their preference controls onto second-level screens (Appearance / Approval /
- * Background & notifications / Remote runner). The Data & backup section and its full-app YAML transfer
- * dialogs (rule 38) stay mounted here. No preference controls are inlined on this page.
+ * Settings home: the nine entry rows first (agreed order; copy and icons unchanged, the Debug row
+ * keeps its APP_DEBUG gate), then the Appearance preference blocks inlined from the removed
+ * second-level Appearance screen (theme / default reasoning display mode / font size — moved verbatim,
+ * zero behavior change; setters still persist through state/settings.ts), then Data & Backup (the
+ * rule-38 full-app YAML transfer dialogs) and the About App section.
  */
 import React from "react"
 import { ScrollView, StyleSheet } from "react-native"
-import { List, Divider } from "react-native-paper"
+import { List, Divider, RadioButton } from "react-native-paper"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
+import { useSnapshot } from "valtio"
 import { useYamlTransfer } from "../../components/yaml-transfer"
 import { ALL_KINDS } from "../../../core/transfer"
+import { settings, setThemeMode, setReasoningMode, setFontScale, FONT_SCALE_PRESETS, type ThemeMode } from "../../../state/settings"
 import Config from "react-native-config"
 
 export function SettingsScreen({ navigation }: { navigation: any }) {
   const insets = useSafeAreaInsets()
+  const snap = useSnapshot(settings)
+
+  const fontPresets = [
+    { scale: FONT_SCALE_PRESETS[0], label: "Small" },
+    { scale: FONT_SCALE_PRESETS[1], label: "Default" },
+    { scale: FONT_SCALE_PRESETS[2], label: "Large" },
+    { scale: FONT_SCALE_PRESETS[3], label: "Extra large" },
+  ]
 
   // Full-app transfer (rule 38): the one surface that imports/exports EVERY kind in one stream.
   const backup = useYamlTransfer({
@@ -30,7 +41,7 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={{ paddingBottom: insets.bottom }}>
-      {/* Direct entries — order, copy, icons and the APP_DEBUG gate are unchanged. */}
+      {/* The nine entries — agreed order, copy/icons unchanged, Debug stays APP_DEBUG-gated. */}
       <List.Section>
         <List.Item
           style={styles.listItem}
@@ -66,6 +77,30 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         <Divider />
         <List.Item
           style={styles.listItem}
+          title="Approval"
+          description="Let AI file writes run without per-step confirmation"
+          left={(p) => <List.Icon {...p} icon="shield-check-outline" />}
+          onPress={() => navigation.navigate("SettingsApproval")}
+        />
+        <Divider />
+        <List.Item
+          style={styles.listItem}
+          title="Background & Notifications"
+          description="Completion notifications and battery optimization"
+          left={(p) => <List.Icon {...p} icon="bell-outline" />}
+          onPress={() => navigation.navigate("SettingsBackground")}
+        />
+        <Divider />
+        <List.Item
+          style={styles.listItem}
+          title="Remote Runner"
+          description="Run commands on a machine you own (experimental)"
+          left={(p) => <List.Icon {...p} icon="server-network" />}
+          onPress={() => navigation.navigate("SettingsRunner")}
+        />
+        <Divider />
+        <List.Item
+          style={styles.listItem}
           title="Global Git Config"
           description="Credentials, commit author, and trusted SSH hosts"
           left={(p) => <List.Icon {...p} icon="git" />}
@@ -86,53 +121,40 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
             />
           </>
         )}
-        <Divider />
-        <List.Item
-          style={styles.listItem}
-          title="About"
-          description={Config.APP_VERSION ? `v${Config.APP_VERSION}` : "-"}
-          left={(p) => <List.Icon {...p} icon="information-outline" />}
-          onPress={() => navigation.navigate("About")}
-        />
       </List.Section>
 
-      {/* Grouped entries — pure purpose copy (no value summary); each pushes its second-level screen. */}
+      {/* Appearance blocks — moved verbatim from the removed second-level Appearance screen. */}
       <List.Section>
-        <List.Item
-          style={styles.listItem}
-          title="Appearance"
-          description="Theme, reasoning display mode, and font size"
-          left={(p) => <List.Icon {...p} icon="palette-outline" />}
-          onPress={() => navigation.navigate("SettingsAppearance")}
-        />
-        <Divider />
-        <List.Item
-          style={styles.listItem}
-          title="Approval"
-          description="Let AI file writes run without per-step confirmation"
-          left={(p) => <List.Icon {...p} icon="shield-check-outline" />}
-          onPress={() => navigation.navigate("SettingsApproval")}
-        />
-        <Divider />
-        <List.Item
-          style={styles.listItem}
-          title="Background & notifications"
-          description="Completion notifications and battery optimization"
-          left={(p) => <List.Icon {...p} icon="bell-outline" />}
-          onPress={() => navigation.navigate("SettingsBackground")}
-        />
-        <Divider />
-        <List.Item
-          style={styles.listItem}
-          title="Remote runner"
-          description="Run commands on a machine you own (experimental)"
-          left={(p) => <List.Icon {...p} icon="server-network" />}
-          onPress={() => navigation.navigate("SettingsRunner")}
-        />
+        <List.Subheader>Theme</List.Subheader>
+        <RadioButton.Group onValueChange={(v) => setThemeMode(v as ThemeMode)} value={snap.themeMode}>
+          <RadioButton.Item style={styles.radioRow} label="System" value="system" />
+          <RadioButton.Item style={styles.radioRow} label="Newsprint" value="newsprint" />
+          <RadioButton.Item style={styles.radioRow} label="Light" value="light" />
+          <RadioButton.Item style={styles.radioRow} label="Dark" value="dark" />
+        </RadioButton.Group>
       </List.Section>
 
       <List.Section>
-        <List.Subheader>Data & backup</List.Subheader>
+        <List.Subheader>Default reasoning display mode</List.Subheader>
+        <RadioButton.Group onValueChange={(v) => setReasoningMode(v as "min" | "inline" | "scroll" | "full")} value={snap.reasoningMode}>
+          <RadioButton.Item style={styles.radioRow} label="Minimize (default, shows only the character count)" value="min" />
+          <RadioButton.Item style={styles.radioRow} label="Expand all (shows the full reasoning inline)" value="inline" />
+          <RadioButton.Item style={styles.radioRow} label="Scroll (height-limited view, auto-scrolls to the latest)" value="scroll" />
+          <RadioButton.Item style={styles.radioRow} label="Full page (tap to open a full-screen page)" value="full" />
+        </RadioButton.Group>
+      </List.Section>
+
+      <List.Section>
+        <List.Subheader>Font size</List.Subheader>
+        <RadioButton.Group onValueChange={(v) => setFontScale(Number(v))} value={String(snap.fontScale)}>
+          {fontPresets.map((p) => (
+            <RadioButton.Item key={p.scale} style={styles.radioRow} label={`${p.label} (${Math.round(p.scale * 100)}%)`} value={String(p.scale)} />
+          ))}
+        </RadioButton.Group>
+      </List.Section>
+
+      <List.Section>
+        <List.Subheader>Data & Backup</List.Subheader>
         <List.Item
           style={styles.listItem}
           title="Export all data"
@@ -150,6 +172,17 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         />
       </List.Section>
 
+      <List.Section>
+        <List.Subheader>About App</List.Subheader>
+        <List.Item
+          style={styles.listItem}
+          title="About"
+          description={Config.APP_VERSION ? `v${Config.APP_VERSION}` : "-"}
+          left={(p) => <List.Icon {...p} icon="information-outline" />}
+          onPress={() => navigation.navigate("About")}
+        />
+      </List.Section>
+
       {backup.dialogs}
     </ScrollView>
   )
@@ -158,4 +191,5 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   listItem: { minHeight: 44, paddingVertical: 2 },
+  radioRow: { paddingVertical: 3 },
 })

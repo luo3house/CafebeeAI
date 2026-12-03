@@ -65,7 +65,7 @@ function caDerFor(baseUrl: string): CaDecision {
       code: "tls_untrusted",
       error:
         "tls_untrusted: No runner CA exists in this app, so the runner's certificate cannot be verified. " +
-        "Generate one in Settings > Remote runner > Runner CA, or use an http:// endpoint (not encrypted).",
+        "Generate one in Settings > Remote Runner > Runner CA, or use an http:// endpoint (not encrypted).",
     }
   }
   try {

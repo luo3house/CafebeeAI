@@ -1,5 +1,5 @@
 /**
- * Runner Management (Settings > Remote runner > Runner Management).
+ * Runner Management (Settings > Remote Runner > Runner Management).
  *
  * CRUD list for the runner registry (`core/runners.ts`): one Card per endpoint, header `+` to add, row tap to edit.
  * Follows rule 27's management-list conventions (Card + Card.Title, list padding 12, empty state centered

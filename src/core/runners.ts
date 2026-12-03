@@ -255,7 +255,7 @@ class RunnerRegistry {
   resolve(id: string): RunnerLookup {
     const items = this.items
     if (items.length === 0) {
-      return { ok: false, error: "No runner is configured. Add one in Settings > Remote runner > Runner Management." }
+      return { ok: false, error: "No runner is configured. Add one in Settings > Remote Runner > Runner Management." }
     }
     const needle = id.trim()
     if (!needle) {

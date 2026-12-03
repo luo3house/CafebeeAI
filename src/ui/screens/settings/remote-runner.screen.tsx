@@ -1,5 +1,5 @@
 /**
- * Second-level Remote runner screen (Settings > Remote runner): the experimental runner enable switch
+ * Second-level Remote Runner screen (Settings > Remote Runner): the experimental runner enable switch
  * and its dangerous confirmation, plus the Runner Management / Runner CA entries — moved verbatim out
  * of the Settings home page (rule 40, zero behavior change). No inner subheader: the section name
  * equals the page title.
