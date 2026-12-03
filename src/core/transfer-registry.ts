@@ -26,6 +26,7 @@ import {
   KIND_TLS_CA,
   loadStream,
   importStreamText,
+  readOutcome,
   renderStream,
   type KindAdapter,
   type LoadedStream,
@@ -41,7 +42,7 @@ import { runnerTransfer, renderRunnersYaml } from "./runners-transfer"
 import { applyImportedAppSettings, appSettingsSnapshot } from "../state/settings"
 
 export { TransferAbortError } from "./transfer"
-export type { TransferReport, LoadedStream, LoadedDoc, KindAdapter } from "./transfer"
+export type { TransferReport, LoadedStream, LoadedDoc, KindAdapter, ApplyOutcome } from "./transfer"
 export {
   DEDUCTED,
   KIND_APP_SETTINGS,
@@ -53,6 +54,7 @@ export {
   KIND_RUNNER,
   ALL_KINDS,
   renderStream,
+  readOutcome,
   stageTransferYaml,
   readTransferFile,
   isDeducted,
@@ -143,9 +145,11 @@ export async function applyLoaded(loaded: LoadedStream): Promise<TransferReport>
   const report: TransferReport = { created: 0, updated: 0, skipped: loaded.skipped, errors: [...loaded.errors] }
   for (const doc of loaded.docs) {
     try {
-      const outcome = await doc.apply()
-      if (outcome === "created") report.created++
+      const { result, warning } = readOutcome(await doc.apply())
+      if (result === "created") report.created++
       else report.updated++
+      // Same contract as importStreamText: a warning is applied-but-reported, never a hard failure.
+      if (warning) report.errors.push(`document #${doc.index + 1} (${doc.kind}): ${warning}`)
     } catch (err: any) {
       report.errors.push(`document #${doc.index + 1} (${doc.kind}): ${String(err?.message ?? err)}`)
     }

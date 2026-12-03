@@ -83,11 +83,24 @@ export function isSupportedKind(kind: unknown): kind is string {
   return typeof kind === "string" && (ALL_KINDS as readonly string[]).includes(kind)
 }
 
+/**
+ * What one document's `apply` reports back: the outcome the counters need, plus an OPTIONAL non-fatal warning.
+ * A warning does not fail the document - it is applied (created/updated counted) and the row still lands in the
+ * report's Issues list, because some outcomes are legitimate but leave the device in a degraded state the user
+ * must know about (e.g. an imported CA certificate with no private key to sign leaves with).
+ */
+export type ApplyOutcome = "created" | "updated" | { result: "created" | "updated"; warning?: string }
+
+/** Split an outcome into the counter value and its optional warning (both loop call sites do exactly this). */
+export function readOutcome(outcome: ApplyOutcome): { result: "created" | "updated"; warning?: string } {
+  return typeof outcome === "string" ? { result: outcome } : outcome
+}
+
 /** A validated document + enough context to label errors and route application. */
 export interface LoadedDoc {
   index: number
   kind: string
-  apply: () => Promise<"created" | "updated">
+  apply: () => Promise<ApplyOutcome>
 }
 
 export interface LoadedStream {
@@ -103,7 +116,7 @@ export interface LoadedStream {
  * A returned `message` is an entry-level error (document skipped + reported), not a file-level failure.
  */
 export interface KindAdapter {
-  validate(spec: unknown): { apply?: () => Promise<"created" | "updated">; message?: string }
+  validate(spec: unknown): { apply?: () => Promise<ApplyOutcome>; message?: string }
 }
 
 /**
@@ -165,9 +178,11 @@ export async function importStreamText(text: string, accept: (kind: string) => b
   for (const doc of loaded.docs) {
     const label = `document #${doc.index + 1} (${doc.kind})`
     try {
-      const outcome = await doc.apply()
-      if (outcome === "created") report.created++
+      const { result, warning } = readOutcome(await doc.apply())
+      if (result === "created") report.created++
       else report.updated++
+      // A warning still counts as applied - it is surfaced, never swallowed, and never fails the document.
+      if (warning) report.errors.push(`${label}: ${warning}`)
     } catch (err: any) {
       report.errors.push(`${label}: ${String(err?.message ?? err)}`)
     }

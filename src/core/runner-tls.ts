@@ -526,8 +526,14 @@ export function privateKeyB64FromPem(pemText: string): string {
   const wrapped = parts.find((part) => part.tag === 0x04)
   if (!wrapped) throw new Error("PKCS#8 key carries no ECPrivateKey")
 
-  // RFC 5915: SEQUENCE { INTEGER 1, OCTET STRING privateKey, [0] params, [1] publicKey }
-  const ec = readChildren(wrapped.value)
+  // RFC 5915: the OCTET STRING wraps a SEQUENCE { INTEGER 1, OCTET STRING privateKey, [0] params, [1] publicKey }.
+  // That inner SEQUENCE has to be unwrapped first - reading `wrapped.value` directly yields the SEQUENCE itself,
+  // whose tag is 0x30, and the version check below would reject every well-formed key.
+  const inner = readChildren(wrapped.value)
+  const ecPrivateKey = inner[0]
+  if (!ecPrivateKey || ecPrivateKey.tag !== 0x30) throw new Error("PKCS#8 key does not wrap an ECPrivateKey SEQUENCE")
+
+  const ec = readChildren(ecPrivateKey.value)
   const version = ec[0]
   const scalar = ec[1]
   if (!version || version.tag !== 0x02) throw new Error("ECPrivateKey has no version")
@@ -541,12 +547,15 @@ export function privateKeyB64FromPem(pemText: string): string {
 export function commonNameFromCertPem(certPem: string): string | null {
   try {
     const der = pemToBytes(certPem, "CERTIFICATE")
-    // OID 2.5.4.3 encoded (55 04 03) followed by a UTF8String: good enough to recover the CN we wrote.
+    // OID 2.5.4.3 encoded (55 04 03) followed by its string. Two string tags matter: UTF8String (0x0c) is what
+    // this app's own `nameOf` writes, but openssl and most external tools encode CN as PrintableString (0x13) -
+    // rejecting that made a perfectly valid foreign CA fall back to the document's common_name (or fail when
+    // absent). PrintableString is an ASCII subset, so utf8Decode reads it unchanged.
     const needle = [0x06, 0x03, 0x55, 0x04, 0x03]
-    for (let i = 0; i + needle.length + 2 < der.length; i++) {
+    for (let i = 0; i + needle.length + 2 <= der.length; i++) {
       if (!needle.every((byte, k) => der[i + k] === byte)) continue
       const { tlv } = readTlv(der, i + needle.length)
-      if (tlv.tag !== 0x0c) continue
+      if (tlv.tag !== 0x0c && tlv.tag !== 0x13) continue
       const text = utf8Decode(tlv.value).trim()
       if (text) return text
     }
