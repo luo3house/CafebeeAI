@@ -333,9 +333,10 @@ docs/runner-protocol.md            # remote runner wire protocol spec (Rule 40; 
 .github/workflows/           # GitHub Actions: quick-check.yml (main push + pr-to-main, lint+tsc), release.yml (main push + workflow_dispatch force, main push of .env.github APP_VERSION -> auto build & tag github-<version>), release-canary.yml (every feat_canary push -> rebuild prerelease tag github-canary-<version> when its versionCode > stable; see Rule 32)
 android/app/src/
   main/                      # namespace io.github.luo3house.cafebeeai
-  dev/                       # source set for dev flavor (android.permission.REQUEST_INSTALL_PACKAGES)
-  github/                    # source set for github release flavor (android.permission.REQUEST_INSTALL_PACKAGES)
-  githubCanary/              # source set for githubCanary prerelease flavor (byte-identical manifest to github/)
+                             # (no flavor source sets: dev/github/githubCanary each had a manifest carrying only
+                             #  android.permission.REQUEST_INSTALL_PACKAGES, removed 2026-11-27 - no install feature
+                             #  exists; external-open of an .apk via Files no longer prompts the "install unknown
+                             #  apps" toggle, ACTION_VIEW just falls through to the share sheet / fails)
 iconkitchen/                 # sole source of app icons (android / ios / web export sets), see Key Rule 13
 .env.dev | .env.github | .env.github_canary   # committed dotenv source of truth per flavor (rule 32); per-dev local overrides belong to .env.*.local
 ```
