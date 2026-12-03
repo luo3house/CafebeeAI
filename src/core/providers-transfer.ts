@@ -17,7 +17,7 @@
 import { z } from "zod"
 import { kProviderRegistry, type LLMProvider, type ProviderInput } from "./providers"
 import { kSecretStore } from "./secrets"
-import { KIND_PROVIDER, DEDUCTED, isDeducted, ID_RE, renderStream } from "./transfer"
+import { KIND_PROVIDER, DEDUCTED, isDeducted, ID_RE, renderStream, type KindValidation } from "./transfer"
 
 export const PROVIDERS_DOC_KIND = KIND_PROVIDER
 
@@ -59,8 +59,8 @@ export async function renderProvidersYaml(withSecrets: boolean): Promise<string>
   return renderStream(docs)
 }
 
-/** Registry entry: schema check + a self-contained apply thunk (or an en-US row error). */
-export function providerTransfer(spec: unknown): { apply?: () => Promise<"created" | "updated">; message?: string } {
+/** Registry entry: schema check + self-contained apply thunk (or an en-US row error). */
+export function providerTransfer(spec: unknown): KindValidation {
   const parsed = providerSpecSchema.safeParse(spec)
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
@@ -69,6 +69,8 @@ export function providerTransfer(spec: unknown): { apply?: () => Promise<"create
   }
   const data = parsed.data
   return {
+    // create/update verdict by id hit — side-effect-free, evaluated when the confirm dialog opens
+    plan: () => (data.id && kProviderRegistry().getById(data.id) ? "update" : "create"),
     apply: async () => {
       const registry = kProviderRegistry()
       const apiKey = realSecret(data.openai_compatible.secret)

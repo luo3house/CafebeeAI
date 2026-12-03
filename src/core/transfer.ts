@@ -3,8 +3,8 @@
  *
  * Format (breaking change 2026-11-24 — files exported by rule 30's old `v1/providers` format are rejected with
  * an explicit unknown-kind error, no alias import): `---`-separated YAML documents, each `{ kind, spec }` with
- * snake_case spec keys. Five kinds are live: `v1/provider`, `v1/git_credential`, `v1/system_prompt`,
- * `v1/skill`, `v1/app_settings`.
+ * snake_case spec keys. Seven kinds are live: `v1/provider`, `v1/git_credential`, `v1/system_prompt`,
+ * `v1/skill`, `v1/app_settings`, `v1/tls_ca`, `v1/runner` (the last two are rule 40's runner configuration).
  *
  * Secret handling: export REPLACES each secret value with the sentinel string `-- DEDUCTED --` unless the export
  * dialog's "Include secrets" checkbox opts in. Import semantics for secret fields are uniform:
@@ -14,12 +14,13 @@
  * Import error model: file-level structure failures (YAML syntax error, non-mapping document, unknown kind)
  * ABORT the whole import atomically - precheck runs before any write. Per-document schema errors are collected
  * (`document #n (v1/kind): message`); documents of a known-but-unaccepted kind count as `skipped` (the kind-routed
- * page applies only its own kinds; Settings' "Import data" accepts all five).
+ * page applies only its own kinds; Settings' "Import data" accepts all of them).
  *
- * This module holds only the envelope, the sentinel, staging/reading and the router. The five kind modules
- * (providers-transfer / git-cred-transfer / prompts-transfer / skills-transfer / app-settings) import these
- * primitives and export a self-validating `apply(raw)` thunk with no back-reference into this file. The registry
- * (src/core/transfer-registry.ts) assembles them and owns the stream renderers.
+ * This module holds only the envelope, the sentinel, staging/reading and the router. The seven kind modules
+ * (providers-transfer / git-cred-transfer / prompts-transfer / skills-transfer / app-settings / runner-tls-transfer /
+ * runners-transfer) import these primitives and export a self-validating `validate(raw)` result — a side-effect-free
+ * `plan()` (create/update verdict for the import confirm dialog) + an `apply()` thunk — with no back-reference into
+ * this file. The registry (src/core/transfer-registry.ts) assembles them and owns the stream renderers.
  */
 import YAML from "yaml"
 import ReactNativeBlobUtil from "react-native-blob-util"
@@ -29,13 +30,25 @@ import { joinPath, ensureDir, writeText, readText } from "./fs"
 /** Sentinel written in place of a secret when "Include secrets" is off (rule 38). */
 export const DEDUCTED = "-- DEDUCTED --"
 
-/** The five live document kinds (rule 38; singular, breaking rename from `v1/providers`). */
+/** The live document kinds (rule 38; singular, breaking rename from `v1/providers`). */
 export const KIND_PROVIDER = "v1/provider"
 export const KIND_GIT_CREDENTIAL = "v1/git_credential"
 export const KIND_SYSTEM_PROMPT = "v1/system_prompt"
 export const KIND_SKILL = "v1/skill"
 export const KIND_APP_SETTINGS = "v1/app_settings"
-export const ALL_KINDS = [KIND_PROVIDER, KIND_GIT_CREDENTIAL, KIND_SYSTEM_PROMPT, KIND_SKILL, KIND_APP_SETTINGS] as const
+/** The runner CA (rule 40). Singleton, like app_settings. */
+export const KIND_TLS_CA = "v1/tls_ca"
+/** Runner registry entries (rule 40). The token is a secret (sentinel unless "Include secrets"). */
+export const KIND_RUNNER = "v1/runner"
+export const ALL_KINDS = [
+  KIND_PROVIDER,
+  KIND_GIT_CREDENTIAL,
+  KIND_SYSTEM_PROMPT,
+  KIND_SKILL,
+  KIND_APP_SETTINGS,
+  KIND_TLS_CA,
+  KIND_RUNNER,
+] as const
 
 /** True when the value is the sentinel (trim-tolerant) — callers then treat the field as unspecified. */
 export function isDeducted(value: unknown): boolean {
@@ -71,11 +84,29 @@ export function isSupportedKind(kind: unknown): kind is string {
   return typeof kind === "string" && (ALL_KINDS as readonly string[]).includes(kind)
 }
 
+/**
+ * What one document's `apply` reports back: the outcome the counters need, plus an OPTIONAL non-fatal warning.
+ * A warning does not fail the document - it is applied (created/updated counted) and the row still lands in the
+ * report's Issues list, because some outcomes are legitimate but leave the device in a degraded state the user
+ * must know about (e.g. an imported CA certificate with no private key to sign leaves with).
+ */
+export type ApplyOutcome = "created" | "updated" | { result: "created" | "updated"; warning?: string }
+
+/** Split an outcome into the counter value and its optional warning (the apply loop in transfer-registry). */
+export function readOutcome(outcome: ApplyOutcome): { result: "created" | "updated"; warning?: string } {
+  return typeof outcome === "string" ? { result: outcome } : outcome
+}
+
+/** Verdict for the import confirm dialog: does applying this document CREATE a new entry or UPDATE an existing one? */
+export type PlanVerdict = "create" | "update"
+
 /** A validated document + enough context to label errors and route application. */
 export interface LoadedDoc {
   index: number
   kind: string
-  apply: () => Promise<"created" | "updated">
+  apply: () => Promise<ApplyOutcome>
+  /** Side-effect-free create/update classification, evaluated lazily (at confirm-dialog open) — see planCounts. */
+  plan?: () => PlanVerdict
 }
 
 export interface LoadedStream {
@@ -85,19 +116,31 @@ export interface LoadedStream {
   errors: string[]
 }
 
+export interface KindValidation {
+  apply?: () => Promise<ApplyOutcome>
+  /**
+   * Side-effect-free create/update classification (registry id lookup / singleton probe) — never writes,
+   * never throws. The confirm dialog evaluates it when it opens, so the counts reflect the registries the
+   * user is looking at rather than the moment the stream was parsed.
+   */
+  plan?: () => PlanVerdict
+  message?: string
+}
+
 /**
  * The registry wires every kind into this shape: `validate` performs the schema check and, when the document
- * is usable, returns a self-contained `apply` thunk (typed spec already captured) — the engine never re-parses.
+ * is usable, returns a self-contained `apply` thunk (typed spec already captured) + an optional side-effect-free
+ * `plan()` verdict for the import confirm dialog — the engine never re-parses.
  * A returned `message` is an entry-level error (document skipped + reported), not a file-level failure.
  */
 export interface KindAdapter {
-  validate(spec: unknown): { apply?: () => Promise<"created" | "updated">; message?: string }
+  validate(spec: unknown): KindValidation
 }
 
 /**
  * Parse the stream, classify every document by kind, validate accepted kinds — WITHOUT applying anything.
  * `accept(kind)` answers "does this surface import this kind?" (single-kind pages accept one kind;
- * Settings accepts all five). Any structural failure (syntax error, non-mapping document, an unlisted kind)
+ * Settings accepts all seven). Any structural failure (syntax error, non-mapping document, an unlisted kind)
  * throws TransferAbortError so the whole import aborts with zero writes. Accepted-but-invalid documents are
  * collected per row (`document #n (kind): ...`) so the rest still applies; known-but-unaccepted kinds count
  * as skipped.
@@ -137,30 +180,26 @@ export function loadStream(text: string, accept: (kind: string) => boolean, modu
       continue
     }
     const apply = result.apply
-    docs.push({ index: idx, kind, apply })
+    const plan = result.plan
+    docs.push(plan ? { index: idx, kind, apply, plan } : { index: idx, kind, apply })
   }
 
   return { docs, skipped, errors }
 }
 
 /**
- * Run the precheck pass and, only if the stream survived (no abort), apply every valid document in order.
- * Returns the report (created/updated/skipped/errors) - callers surface errors>0 in a dialog, else a toast.
+ * Count create/update WITHOUT applying anything — evaluated when the confirm dialog opens (not at parse
+ * time), so the numbers reflect the registries the user is looking at. A document without a plan thunk
+ * counts as create (every live kind supplies one; the fallback only exists for hypothetical future adapters).
  */
-export async function importStreamText(text: string, accept: (kind: string) => boolean, modules: Record<string, KindAdapter>): Promise<TransferReport> {
-  const loaded = await loadStream(text, accept, modules)
-  const report: TransferReport = { created: 0, updated: 0, skipped: loaded.skipped, errors: [...loaded.errors] }
+export function planCounts(loaded: LoadedStream): { toCreate: number; toUpdate: number } {
+  let toCreate = 0
+  let toUpdate = 0
   for (const doc of loaded.docs) {
-    const label = `document #${doc.index + 1} (${doc.kind})`
-    try {
-      const outcome = await doc.apply()
-      if (outcome === "created") report.created++
-      else report.updated++
-    } catch (err: any) {
-      report.errors.push(`${label}: ${String(err?.message ?? err)}`)
-    }
+    if (doc.plan?.() === "update") toUpdate++
+    else toCreate++
   }
-  return report
+  return { toCreate, toUpdate }
 }
 
 /** Render `{ kind, spec }` documents into a `---`-separated stream (export-side shape of loadStream). */

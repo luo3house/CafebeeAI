@@ -23,12 +23,15 @@ export const settings = proxy<{
   autoApproveWrites: boolean
   fontScale: number
   completionNotifications: boolean
+  /** Experimental (rule 40): gates the remote-runner tools. Off = no runner tools are offered to the model. */
+  runnerEnabled: boolean
 }>({
   themeMode: "newsprint",
   reasoningMode: "min",
   autoApproveWrites: false,
   fontScale: 1,
   completionNotifications: false,
+  runnerEnabled: false,
 })
 
 /** Hydrated flag: setters never write the disk file before the first load finished (a write racing hydration could clobber it). */
@@ -42,6 +45,7 @@ export function appSettingsSnapshot(): AppSettingsSpec {
     font_scale: settings.fontScale,
     auto_approve_writes: settings.autoApproveWrites,
     completion_notifications: settings.completionNotifications,
+    runner_enabled: settings.runnerEnabled,
   }
 }
 
@@ -63,6 +67,7 @@ export async function hydrateAppSettings(): Promise<void> {
     if (spec.font_scale !== undefined) settings.fontScale = spec.font_scale
     if (spec.auto_approve_writes !== undefined) settings.autoApproveWrites = spec.auto_approve_writes
     if (spec.completion_notifications !== undefined) settings.completionNotifications = spec.completion_notifications
+    if (spec.runner_enabled !== undefined) settings.runnerEnabled = spec.runner_enabled
   }
   hydrated = true
 }
@@ -71,8 +76,10 @@ export async function hydrateAppSettings(): Promise<void> {
  * Transfer apply (rule 38 `v1/app_settings`): assigns only the keys the document carries (partial tolerance,
  * same philosophy as config.yaml rule 8). Every applied setter writes through to disk. Returns silently;
  * schema gating already happened in the transfer module. `completion_notifications` is NEVER applied here:
- * enabling it requires the interactive opt-in (confirm dialog + POST_NOTIFICATIONS ask, settings.screen),
+ * enabling it requires the interactive opt-in (confirm dialog + POST_NOTIFICATIONS ask, background-notifications.screen),
  * so a backup value (either state) is ignored and the local toggle keeps its own state.
+ * `runner_enabled` is skipped for the same reason (rule 40): turning it on is the user's explicit acceptance of
+ * "project files leave this device and arbitrary commands run on a remote machine", which must be a local act.
  */
 export function applyImportedAppSettings(spec: AppSettingsSpec): void {
   if (spec.theme_mode !== undefined) setThemeMode(spec.theme_mode)
@@ -103,5 +110,10 @@ export function setFontScale(scale: number) {
 
 export function setCompletionNotifications(enabled: boolean) {
   settings.completionNotifications = enabled
+  persistSettings()
+}
+
+export function setRunnerEnabled(enabled: boolean) {
+  settings.runnerEnabled = enabled
   persistSettings()
 }

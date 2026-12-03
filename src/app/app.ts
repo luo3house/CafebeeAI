@@ -9,6 +9,8 @@ import { kSecretStore } from "../core/secrets"
 import { kGitApp } from "../core/git"
 import { kSystemPromptStore } from "../core/system-prompts"
 import { kSkillStore } from "../core/skills"
+import { kRunnerRegistry } from "../core/runners"
+import { kRunnerCaStore } from "../core/runner-ca"
 import { hydrateAppSettings } from "../state/settings"
 import { sweepShareCache } from "../core/import-export"
 import { runProjectSweepIfDue } from "../core/project-sweeper"
@@ -36,6 +38,10 @@ class App {
       kGitApp().load(),
       kSystemPromptStore().load(),
       kSkillStore().load(),
+      // Remote runner (rule 40): registry (runners.json) + the CA/leaf public records (runner-ca.json).
+      // Both are plain metadata; their secret halves live in EncryptedStorage and are read per call.
+      kRunnerRegistry().load(),
+      kRunnerCaStore().load(),
       // App-level preferences (rule 31 persistence): theme / reasoning mode / font scale / auto-approve hydrate
       // from app-settings.json before the first frame paints theme-dependent UI.
       hydrateAppSettings(),

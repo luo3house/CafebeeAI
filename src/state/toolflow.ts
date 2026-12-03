@@ -6,8 +6,9 @@
  *      approve/reject ([Reject][Approve] write/edit/delete/run_javascript, [Reject][Open][Approve] download; Open is inspection-only).
  * A pending item is the "awaiting confirmation" state itself (same shape as formflow; tool cards query the queue by toolCallId to render buttons);
  * "don't ask again in this session" and WriteToolScope were removed along with the dialog.
- * The pending union is discriminated on `tool`: write/edit/download carry path/url/overwrite, delete carries path + the frozen
- * `isDirectory` flag (drives the ToolDetail approvalNote warning copy), run_javascript carries the frozen `code` snapshot.
+* The pending union is discriminated on `tool`: write/edit/download carry path/url/overwrite, delete carries path + the frozen
+ * `isDirectory` flag (drives the ToolDetail approvalNote warning copy), run_javascript carries the frozen `code` snapshot,
+ * runner_upload carries the frozen file list + destination, runner_download carries the staging dir + per-file overwrite flags.
  * Download-only transient channel: `progress` (toolCallId → bytes) is fed by the blob-util stream progress handler while a
  * download runs; in-memory display only (never persisted, cleared when the tool settles), read by the card only at Running.
  * Stop/preempt/abort wrap-up clears only this conversation's pending items (cancelWriteConfirmationsFor), leaving other parallel conversations untouched.
@@ -46,6 +47,49 @@ export interface PendingEvalConfirmation extends PendingBase {
   code: string
 }
 
+/** One file a runner upload would send (the frozen list the human approved) */
+export interface PendingRunnerUploadFile {
+  /** Project-relative source path */
+  projectPath: string
+  bytes: number
+}
+
+/**
+ * runner_upload (rule 40): the upload LEAVES the device, so it is a confirmation card like a write. The frozen
+ * snapshot is the file list + destination; approval re-packs and sends exactly that (rule 4 semantics applied to a
+ * transfer).
+ */
+export interface PendingRunnerUpload extends PendingBase {
+  tool: "runner_upload"
+  /** Runner endpoint name, shown so the human knows where the bytes go */
+  runnerName: string
+  runnerPath: string
+  files: PendingRunnerUploadFile[]
+  totalBytes: number
+}
+
+/** One file a runner download would write into the Project (with the overwrite flag the human sees) */
+export interface PendingRunnerDownloadFile {
+  runnerPath: string
+  projectPath: string
+  bytes: number
+  overwrite: boolean
+}
+
+/**
+ * runner_download (rule 40): writes into the Project, so it is the same trust shape as build_project's write-back was
+ * - a file list with destinations and overwrite warnings, committed all-or-nothing on Approve.
+ */
+export interface PendingRunnerDownload extends PendingBase {
+  tool: "runner_download"
+  runnerName: string
+  /** Source path inside the runner workspace */
+  runnerPath: string
+  files: PendingRunnerDownloadFile[]
+  /** Cache directory holding the extracted bytes; discarded when the approval settles either way */
+  stagingDir: string
+}
+
 export interface PendingDeleteConfirmation extends PendingBase {
   tool: "delete_file"
   path: string
@@ -53,7 +97,12 @@ export interface PendingDeleteConfirmation extends PendingBase {
   isDirectory: boolean
 }
 
-export type PendingToolConfirmation = PendingWriteConfirmation | PendingEvalConfirmation | PendingDeleteConfirmation
+export type PendingToolConfirmation =
+  | PendingWriteConfirmation
+  | PendingEvalConfirmation
+  | PendingDeleteConfirmation
+  | PendingRunnerUpload
+  | PendingRunnerDownload
 
 /** download_file transfer progress (toolCallId → bytes); total = 0 means the server sent no usable Content-Length */
 export interface DownloadProgress {
@@ -76,7 +125,12 @@ export const toolflow = proxy<ToolflowState>({
 })
 
 function requestConfirmation(
-  req: Omit<PendingWriteConfirmation, "id" | "createdAt"> | Omit<PendingDeleteConfirmation, "id" | "createdAt"> | Omit<PendingEvalConfirmation, "id" | "createdAt">
+req:
+    | Omit<PendingWriteConfirmation, "id" | "createdAt">
+    | Omit<PendingEvalConfirmation, "id" | "createdAt">
+    | Omit<PendingDeleteConfirmation, "id" | "createdAt">
+    | Omit<PendingRunnerUpload, "id" | "createdAt">
+    | Omit<PendingRunnerDownload, "id" | "createdAt">
 ): Promise<boolean> {
   if (settings.autoApproveWrites) return Promise.resolve(true)
   return new Promise((resolve) => {
@@ -112,6 +166,25 @@ export function requestDownloadConfirmation(
 
 /** Same bridge again (auto-approve governs it too); the card renders [Reject][Approve] and carries the frozen code snapshot */
 export function requestEvalConfirmation(req: Omit<PendingEvalConfirmation, "id" | "createdAt">): Promise<boolean> {
+  return requestConfirmation(req)
+}
+
+
+
+/**
+ * runner_upload approval (rule 40). Same bridge, so `settings.autoApproveWrites` governs it too - the destination is
+ * an endpoint the user configured themselves, which is why per-file approval would be a tax rather than a safeguard.
+ */
+export function requestRunnerUploadConfirmation(
+  req: Omit<PendingRunnerUpload, "id" | "createdAt">
+): Promise<boolean> {
+  return requestConfirmation(req)
+}
+
+/** runner_download approval: the files land in the Project, so this one is always asked for. */
+export function requestRunnerDownloadConfirmation(
+  req: Omit<PendingRunnerDownload, "id" | "createdAt">
+): Promise<boolean> {
   return requestConfirmation(req)
 }
 

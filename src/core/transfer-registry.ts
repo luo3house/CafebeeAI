@@ -1,14 +1,15 @@
 /**
- * Transfer registry (rule 38 composition root): assembles the five kind modules into the engine's module map,
+ * Transfer registry (rule 38 composition root): assembles the seven kind modules into the engine's module map,
  * exposes per-surface stream renderers (single-kind pages and the Settings "Export all data" bundle) and binds
  * each page's accepted-kind set for file / text import.
  *
- * Backup stream order (frozen): providers -> git credentials -> system prompts -> skills -> app settings.
- * One `v1/app_settings` document is ALWAYS emitted (singleton); empty registries emit no documents of their
- * kind. `includeSecrets` (the export dialog checkbox, default OFF) switches the provider key / credential
- * password/token/private key/passphrase from `-- DEDUCTED --` placeholders to plaintext values; `public_key`
- * is plain text regardless. The staged backup file may therefore hold plaintext secrets until the 24h cache
- * sweep — the export dialog copy says so explicitly (share carefully).
+ * Backup stream order (frozen): providers -> git credentials -> system prompts -> skills -> app settings ->
+ * runner CA -> runner registry. One `v1/app_settings` document is ALWAYS emitted (singleton); empty registries emit no
+ * documents of their kind (so no `v1/tls_ca` document until a CA exists, no `v1/runner` document until an endpoint is
+ * configured). `includeSecrets` (the export dialog checkbox, default OFF) switches the provider key / credential
+ * password/token/private key/passphrase / runner token from `-- DEDUCTED --` placeholders to plaintext values;
+ * `public_key` is plain text regardless. The staged backup file may therefore hold plaintext secrets until the 24h
+ * cache sweep — the export dialog copy says so explicitly (share carefully).
  *
  * The v1/app_settings adapter lives here (not in a per-kind file): it's the only module whose "store" is the
  * valtio settings proxy + the disk snapshot in core/app-settings.ts; apply routes through state/settings so
@@ -19,12 +20,15 @@ import {
   KIND_APP_SETTINGS,
   KIND_GIT_CREDENTIAL,
   KIND_PROVIDER,
+  KIND_RUNNER,
   KIND_SKILL,
   KIND_SYSTEM_PROMPT,
+  KIND_TLS_CA,
   loadStream,
-  importStreamText,
+  readOutcome,
   renderStream,
   type KindAdapter,
+  type KindValidation,
   type LoadedStream,
   type TransferReport,
 } from "./transfer"
@@ -33,10 +37,12 @@ import { providerTransfer, renderProvidersYaml } from "./providers-transfer"
 import { gitCredTransfer, renderGitCredsYaml } from "./git-cred-transfer"
 import { promptTransfer, renderSystemPromptsYaml } from "./prompts-transfer"
 import { skillTransfer, renderSkillsYaml } from "./skills-transfer"
+import { tlsCaTransfer, renderTlsCaYaml } from "./runner-tls-transfer"
+import { runnerTransfer, renderRunnersYaml } from "./runners-transfer"
 import { applyImportedAppSettings, appSettingsSnapshot } from "../state/settings"
 
 export { TransferAbortError } from "./transfer"
-export type { TransferReport, LoadedStream, LoadedDoc, KindAdapter } from "./transfer"
+export type { TransferReport, LoadedStream, LoadedDoc, KindAdapter, ApplyOutcome } from "./transfer"
 export {
   DEDUCTED,
   KIND_APP_SETTINGS,
@@ -44,8 +50,12 @@ export {
   KIND_PROVIDER,
   KIND_SKILL,
   KIND_SYSTEM_PROMPT,
+  KIND_TLS_CA,
+  KIND_RUNNER,
   ALL_KINDS,
+  planCounts,
   renderStream,
+  readOutcome,
   stageTransferYaml,
   readTransferFile,
   isDeducted,
@@ -54,6 +64,8 @@ export { PROVIDERS_DOC_KIND, renderProvidersYaml } from "./providers-transfer"
 export { GIT_CRED_DOC_KIND, renderGitCredsYaml } from "./git-cred-transfer"
 export { SYSTEM_PROMPT_DOC_KIND, renderSystemPromptsYaml } from "./prompts-transfer"
 export { SKILL_DOC_KIND, renderSkillsYaml } from "./skills-transfer"
+export { TlsCaSpecSchema, renderTlsCaYaml } from "./runner-tls-transfer"
+export { RUNNER_DOC_KIND, renderRunnersYaml } from "./runners-transfer"
 
 /** The engine's router table: every live kind maps to its validate/apply adapter. */
 export const TRANSFER_MODULES: Record<string, KindAdapter> = {
@@ -62,9 +74,11 @@ export const TRANSFER_MODULES: Record<string, KindAdapter> = {
   [KIND_SYSTEM_PROMPT]: { validate: promptTransfer },
   [KIND_SKILL]: { validate: skillTransfer },
   [KIND_APP_SETTINGS]: { validate: appSettingsTransfer },
+  [KIND_TLS_CA]: { validate: tlsCaTransfer },
+  [KIND_RUNNER]: { validate: runnerTransfer },
 }
 
-function appSettingsTransfer(spec: unknown): { apply?: () => Promise<"created" | "updated">; message?: string } {
+function appSettingsTransfer(spec: unknown): KindValidation {
   const parsed = AppSettingsSpecSchema.safeParse(spec)
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
@@ -86,6 +100,8 @@ function appSettingsTransfer(spec: unknown): { apply?: () => Promise<"created" |
     }
   }
   return {
+    // Singleton: app settings always overwrite the current ones (the import act is the confirmation, rule 38)
+    plan: () => "update",
     apply: async () => {
       applyImportedAppSettings(data)
       return "updated"
@@ -98,7 +114,7 @@ export function renderAppSettingsYaml(): string {
   return renderStream([{ kind: KIND_APP_SETTINGS, spec: appSettingsSnapshot() }])
 }
 
-/** Full backup for a surface: `accepted` kinds only (per-kind pages pass one kind; Settings passes all five). */
+/** Full backup for a surface: `accepted` kinds only (per-kind pages pass one kind; Settings passes all seven). */
 export async function renderAcceptedYaml(accepted: readonly string[], includeSecrets: boolean): Promise<string> {
   const parts: string[] = []
   if (accepted.includes(KIND_PROVIDER)) parts.push(await renderProvidersYaml(includeSecrets))
@@ -108,29 +124,37 @@ export async function renderAcceptedYaml(accepted: readonly string[], includeSec
   // app settings is a singleton emitted only by the full backup (accepted must name the kind): exactly one
   // doc; a stream carrying several applies in order (last one wins)
   if (accepted.includes(KIND_APP_SETTINGS)) parts.push(renderAppSettingsYaml())
+  // the runner CA (rule 40): emitted only when a CA exists, and only for the full backup
+  if (accepted.includes(KIND_TLS_CA)) parts.push(await renderTlsCaYaml(includeSecrets))
+  // the runner registry (rule 40): one document per entry, token deduced unless secrets are included
+  if (accepted.includes(KIND_RUNNER)) parts.push(await renderRunnersYaml(includeSecrets))
   return parts.join("")
 }
 
-/** File-path import (the flow that reports): never throws for document-level problems (TransferAbortError for structural ones). */
-export function importYamlFor(accepted: readonly string[], text: string): Promise<TransferReport> {
-  const accept = (kind: string) => accepted.includes(kind)
-  return importStreamText(text, accept, TRANSFER_MODULES)
-}
-
-/** Side-effect-free precheck for the TextEditor validate step (returns parsed docs for onSave). */
+/** Side-effect-free precheck for the TextEditor validate step and the file flow (returns parsed docs). */
 export function precheckYamlFor(accepted: readonly string[], text: string): LoadedStream {
   const accept = (kind: string) => accepted.includes(kind)
   return loadStream(text, accept, TRANSFER_MODULES)
 }
 
-/** Apply a precheck result (validate already accepted the kinds — same modules, same order). */
-export async function applyLoaded(loaded: LoadedStream): Promise<TransferReport> {
+/**
+ * Apply a precheck result (validate already accepted the kinds — same modules, same order).
+ * `skipUpdates` (the confirm dialog's "Import, skip existing" mode) drops every document whose plan says
+ * it would UPDATE an existing entry; those count as skipped so the outcome toast accounts for them.
+ */
+export async function applyLoaded(loaded: LoadedStream, opts?: { skipUpdates?: boolean }): Promise<TransferReport> {
   const report: TransferReport = { created: 0, updated: 0, skipped: loaded.skipped, errors: [...loaded.errors] }
   for (const doc of loaded.docs) {
+    if (opts?.skipUpdates && doc.plan?.() === "update") {
+      report.skipped++
+      continue
+    }
     try {
-      const outcome = await doc.apply()
-      if (outcome === "created") report.created++
+      const { result, warning } = readOutcome(await doc.apply())
+      if (result === "created") report.created++
       else report.updated++
+      // Same contract as the engine loop: a warning is applied-but-reported, never a hard failure.
+      if (warning) report.errors.push(`document #${doc.index + 1} (${doc.kind}): ${warning}`)
     } catch (err: any) {
       report.errors.push(`document #${doc.index + 1} (${doc.kind}): ${String(err?.message ?? err)}`)
     }

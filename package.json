@@ -17,6 +17,8 @@
   "dependencies": {
     "@dr.pogodin/react-native-fs": "~2.40.4",
     "@dr.pogodin/react-native-static-server": "^0.28.1",
+    "@noble/curves": "^1.9.7",
+    "@noble/hashes": "^1.8.0",
     "@react-native-documents/picker": "^12.0.3",
     "@react-navigation/drawer": "^7.14.4",
     "@react-navigation/native": "^7.2.5",
@@ -36,6 +38,7 @@
     "react-native-paper": "^5.15.4",
     "react-native-app-notify": "file:./packages/react-native-app-notify",
     "react-native-pocket-git": "file:./packages/react-native-pocket-git",
+    "react-native-runner-http": "file:./packages/react-native-runner-http",
     "react-native-reanimated": "4.5.1",
     "react-native-safe-area-context": "^5.8.0",
     "react-native-screens": "^4.25.2",

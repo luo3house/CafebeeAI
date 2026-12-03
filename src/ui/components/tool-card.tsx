@@ -36,7 +36,15 @@ import { useSnapshot } from "valtio"
 import { fs } from "../../app/app.ui.theme"
 import type { MessagePartToolCall } from "../../core/chats"
 import { formflow, rejectForm } from "../../state/formflow"
-import { toolflow, resolveWriteConfirmation, type WriteToolName, type PendingWriteConfirmation, type PendingDeleteConfirmation } from "../../state/toolflow"
+import {
+  toolflow,
+  resolveWriteConfirmation,
+  type WriteToolName,
+  type PendingWriteConfirmation,
+  type PendingDeleteConfirmation,
+  type PendingRunnerUpload,
+  type PendingRunnerDownload,
+} from "../../state/toolflow"
 import { showNotice } from "../../state/notice"
 import { formatBytes, utf8ByteLength } from "../../llm/form-doc"
 import { AppDialog } from "./app-dialog"
@@ -62,6 +70,10 @@ export const NAME_LABEL: Record<MessagePartToolCall["name"], string> = {
   download_file: "Download file",
   show_form: "Show form",
   run_javascript: "Run JavaScript",
+  list_runners: "List runners",
+  runner_upload: "Upload to runner",
+  runner_exec: "Run on runner",
+  runner_download: "Download from runner",
 }
 
 const STATUS_META: Record<NonNullable<MessagePartToolCall["status"]>, { icon: string; label: string }> = {
@@ -118,6 +130,10 @@ export function ToolCard({
   if (part.name === "show_form") return <FormToolCard part={part} interactive={interactive} />
 
   if (part.name === "run_javascript") return <RunJsToolCard part={part} interactive={interactive} />
+
+  if (part.name === "runner_upload" || part.name === "runner_exec" || part.name === "runner_download") {
+    return <RunnerToolCard part={part} interactive={interactive} />
+  }
 
   if (part.name === "download_file") {
     return <DownloadToolCard part={part} interactive={interactive} debugPending={debugDownloadPending} debugProgress={debugDownloadProgress} />
@@ -673,6 +689,154 @@ function RunJsToolCard({ part, interactive }: { part: MessagePartToolCall; inter
       ) : null}
     </View>
   )
+}
+
+/**
+ * Remote runner card (rule 40): one component for the three runner tools, because they share the same shape -
+ * a title row with the status on the right, one or two detail rows, and (only while Pending) the action row.
+ *
+ * Per-tool behaviour:
+ * - `runner_exec`: never pending (it cannot touch the Project, so it needs no approval); at Done the label shows the
+ *   exit code, which is the one number the model and the human both look at.
+ * - `runner_upload`: Pending = [Reject][Approve]. The file list and destination are what the human approves.
+ * - `runner_download`: Pending = [Reject][Approve] over the staged file list, with the overwrite warning in error
+ *   color (same trust shape as the old build write-back it replaces).
+ *
+ * Copy stays inside the fixed vocabulary of rule 16: Pending / Running / Done / Failed / Rejected / Cancelled. The
+ * Detail rows are one line each (`numberOfLines={1}`), so a long path never reflows the card.
+ */
+function RunnerToolCard({ part, interactive }: { part: MessagePartToolCall; interactive: boolean }) {
+  const theme = useTheme()
+  const navigation = useNavigation<any>()
+  const flowSnap = useSnapshot(toolflow)
+  const neutral = theme.colors.onSurfaceVariant
+
+  const pendingUpload = flowSnap.pending.find(
+    (p): p is PendingRunnerUpload => p.toolCallId === part.id && p.tool === "runner_upload"
+  )
+  const pendingDownload = flowSnap.pending.find(
+    (p): p is PendingRunnerDownload => p.toolCallId === part.id && p.tool === "runner_download"
+  )
+  const pending = pendingUpload ?? pendingDownload
+  const isDownload = !!pendingDownload
+
+  const targetArg = typeof part.args.runner_path === "string" ? part.args.runner_path : ""
+  const projectArg = typeof part.args.project_path === "string" ? part.args.project_path : ""
+  const cmdArg = typeof part.args.cmd === "string" ? part.args.cmd.trim() : ""
+
+  const iconOf = isDownload ? "cloud-download-outline" : part.name === "runner_exec" ? "console" : "cloud-upload-outline"
+
+  const titleRow = (statusIcon: string, statusLabel: string, statusColor: string) => (
+    <View style={styles.titleRow}>
+      <View style={styles.metaRow}>
+        <Icon source={iconOf} size={14} color={neutral} />
+        <Text style={[cardFonts(theme).name, { color: neutral }]} numberOfLines={1}>
+          {NAME_LABEL[part.name]}
+        </Text>
+      </View>
+      <View style={styles.metaRow}>
+        <Icon source={statusIcon} size={14} color={statusColor} />
+        <Text style={[cardFonts(theme).status, { color: statusColor }]}>{statusLabel}</Text>
+      </View>
+    </View>
+  )
+
+  /** Detail rows differ per tool, but each is exactly one line (rule 16). */
+  const detailRows = (
+    <>
+      {part.name === "runner_exec" ? (
+        <Text style={[cardFonts(theme).line, { color: neutral }]} numberOfLines={1}>
+          Command: {cmdArg || "(empty)"}
+        </Text>
+      ) : null}
+      {part.name === "runner_upload" ? (
+        <Text style={[cardFonts(theme).line, { color: neutral }]} numberOfLines={1}>
+          Target: {projectArg || "."} → {targetArg || "."}
+        </Text>
+      ) : null}
+      {isDownload ? (
+        <Text style={[cardFonts(theme).line, { color: neutral }]} numberOfLines={1}>
+          Target: {targetArg || "."} → {projectArg || "Project root"}
+        </Text>
+      ) : null}
+      {pendingDownload ? (
+        <Text style={[cardFonts(theme).line, { color: neutral }]} numberOfLines={1}>
+          Files: {pendingDownload.files.map((f) => `${f.projectPath} (${formatBytes(f.bytes)})`).join(", ")}
+        </Text>
+      ) : null}
+      {pendingUpload ? (
+        <Text style={[cardFonts(theme).line, { color: neutral }]} numberOfLines={1}>
+          Files: {pendingUpload.files.length} · {formatBytes(pendingUpload.totalBytes)} → {pendingUpload.runnerName}
+        </Text>
+      ) : null}
+      {pendingDownload && pendingDownload.files.some((f) => f.overwrite) ? (
+        <Text style={[cardFonts(theme).line, { color: theme.colors.error }]} numberOfLines={1}>
+          Existing files will be overwritten.
+        </Text>
+      ) : null}
+    </>
+  )
+
+  if (pending && interactive) {
+    return (
+      <View style={[styles.container, { backgroundColor: theme.colors.surfaceVariant }]}>
+        <AppPressable onPress={() => navigation.navigate("ToolDetail", { part, indicator: AWAITING_META.label })}>
+          {titleRow(AWAITING_META.icon, AWAITING_META.label, neutral)}
+          {detailRows}
+        </AppPressable>
+        <View style={styles.btnRow}>
+          <TagButton label="Reject" tone="danger" onPress={() => resolveWriteConfirmation(pending.id, false)} />
+          <TagButton label="Approve" onPress={() => resolveWriteConfirmation(pending.id, true)} />
+        </View>
+      </View>
+    )
+  }
+
+  if (pending) {
+    return (
+      <View style={[styles.container, { backgroundColor: theme.colors.surfaceVariant }]}>
+        <AppPressable onPress={() => navigation.navigate("ToolDetail", { part, indicator: AWAITING_META.label })}>
+          {titleRow(AWAITING_META.icon, AWAITING_META.label, neutral)}
+          {detailRows}
+        </AppPressable>
+      </View>
+    )
+  }
+
+  const statusColor = part.status === "error" || part.status === "rejected" ? theme.colors.error : neutral
+  const statusMeta = part.status ? STATUS_META[part.status] : STATUS_META.running
+  // Done label carries the one number that matters per tool: exit code for exec, file count for transfers.
+  let statusText = isCancelledError(part) ? "Cancelled" : statusMeta.label
+  if (!isCancelledError(part) && part.status === "ok") {
+    const result = parseRunnerResult(part.result)
+    if (typeof result?.exitCode === "number") statusText = `Exit ${result.exitCode}`
+    else if (typeof result?.files === "number") statusText = `${result.files} file${result.files === 1 ? "" : "s"}`
+  }
+
+  return (
+    <View style={[styles.container, { backgroundColor: theme.colors.surfaceVariant }]}>
+      <AppPressable onPress={() => navigation.navigate("ToolDetail", { part, indicator: statusText })}>
+        {titleRow(statusMeta.icon, statusText, statusColor)}
+        {detailRows}
+      </AppPressable>
+      {part.error ? (
+        <Text style={[cardFonts(theme).line, { color: theme.colors.error }]} numberOfLines={1}>
+          Error: {part.error}
+        </Text>
+      ) : null}
+    </View>
+  )
+}
+
+/** Runner tool results are JSON strings (`{ ok, exitCode, files, ... }`); null when the payload is not one. */
+function parseRunnerResult(result: string | undefined): { exitCode?: unknown; files?: unknown } | null {
+  if (!result) return null
+  try {
+    const parsed = JSON.parse(result) as { exitCode?: unknown; files?: unknown }
+    return parsed && typeof parsed === "object" ? parsed : null
+  } catch {
+    return null
+  }
 }
 
 function formErrorLabel(part: MessagePartToolCall): string {

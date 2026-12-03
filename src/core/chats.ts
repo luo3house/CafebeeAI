@@ -15,7 +15,20 @@ import { stringifyAsyncSafe } from "./async-json"
 export type MessagePartText = { type: "text"; text: string }
 export type MessagePartAttachment = { type: "attachment"; name: string; content: string; truncated?: boolean }
 export type MessagePartReasoning = { type: "reasoning"; text: string }
-export type ToolCallKind = "read_file" | "write_file" | "list_files" | "show_form" | "search_files" | "edit_file" | "delete_file" | "download_file" | "run_javascript"
+export type ToolCallKind =
+  | "read_file"
+  | "write_file"
+  | "list_files"
+  | "show_form"
+  | "search_files"
+  | "edit_file"
+  | "delete_file"
+  | "download_file"
+  | "run_javascript"
+  | "list_runners"
+  | "runner_upload"
+  | "runner_exec"
+  | "runner_download"
 export type MessagePartToolCall = {
   type: "tool_call"
   id: string

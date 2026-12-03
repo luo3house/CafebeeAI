@@ -10,7 +10,7 @@
  */
 import { z } from "zod"
 import { kSkillStore, SKILL_NAME_MAX, SKILL_NAME_RE } from "./skills"
-import { KIND_SKILL, ID_RE, renderStream } from "./transfer"
+import { KIND_SKILL, ID_RE, renderStream, type KindValidation } from "./transfer"
 
 export const SKILL_DOC_KIND = KIND_SKILL
 
@@ -34,7 +34,7 @@ export function renderSkillsYaml(): string {
 }
 
 /** Registry entry: schema check + self-contained apply thunk. */
-export function skillTransfer(spec: unknown): { apply?: () => Promise<"created" | "updated">; message?: string } {
+export function skillTransfer(spec: unknown): KindValidation {
   const parsed = skillSpecSchema.safeParse(spec)
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
@@ -43,6 +43,7 @@ export function skillTransfer(spec: unknown): { apply?: () => Promise<"created" 
   }
   const data: SkillSpec = parsed.data
   return {
+    plan: () => (data.id && kSkillStore().get(data.id) ? "update" : "create"),
     apply: async () => {
       const store = kSkillStore()
       const existing = data.id ? store.get(data.id) : undefined

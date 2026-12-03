@@ -17,7 +17,7 @@
  */
 import { z } from "zod"
 import { kGitCredentialStore, type GitCredentialMeta, type GitCredentialType, type GitCredentialSecret } from "./git-credentials"
-import { KIND_GIT_CREDENTIAL, DEDUCTED, isDeducted, ID_RE, renderStream } from "./transfer"
+import { KIND_GIT_CREDENTIAL, DEDUCTED, isDeducted, ID_RE, renderStream, type KindValidation } from "./transfer"
 
 export const GIT_CRED_DOC_KIND = KIND_GIT_CREDENTIAL
 
@@ -78,7 +78,7 @@ export async function renderGitCredsYaml(withSecrets: boolean): Promise<string> 
 }
 
 /** Registry entry: schema check + self-contained apply thunk. */
-export function gitCredTransfer(spec: unknown): { apply?: () => Promise<"created" | "updated">; message?: string } {
+export function gitCredTransfer(spec: unknown): KindValidation {
   const parsed = credSpecSchema.safeParse(spec)
   if (!parsed.success) {
     const issue = parsed.error.issues[0]
@@ -87,6 +87,7 @@ export function gitCredTransfer(spec: unknown): { apply?: () => Promise<"created
   }
   const data = parsed.data
   return {
+    plan: () => (data.id && kGitCredentialStore().get(data.id) ? "update" : "create"),
     apply: async () => {
       const store = kGitCredentialStore()
       const type = WIRE_TO_STORE[data.type]

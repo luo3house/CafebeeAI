@@ -1,79 +1,23 @@
 /**
- * Settings page: Provider management / default reasoning display mode / tool approval / theme / projects / about.
+ * Settings home: the nine entry rows first (agreed order; copy and icons unchanged, the Debug row
+ * keeps its APP_DEBUG gate), then the Appearance preference blocks inlined from the removed
+ * second-level Appearance screen (theme / default reasoning display mode / font size — moved verbatim,
+ * zero behavior change; setters still persist through state/settings.ts), then Data & Backup (the
+ * rule-38 full-app YAML transfer dialogs) and the About App section.
  */
-import React, { useState } from "react"
-import { Platform, PermissionsAndroid, ScrollView, StyleSheet, View } from "react-native"
-import { List, Divider, RadioButton, Switch } from "react-native-paper"
+import React from "react"
+import { ScrollView, StyleSheet } from "react-native"
+import { List, Divider, RadioButton } from "react-native-paper"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useSnapshot } from "valtio"
-import { settings, setThemeMode, setReasoningMode, setAutoApproveWrites, setFontScale, setCompletionNotifications, FONT_SCALE_PRESETS, type ThemeMode } from "../../../state/settings"
-
-import { ConfirmDialog } from "../../components/confirm-dialog"
 import { useYamlTransfer } from "../../components/yaml-transfer"
 import { ALL_KINDS } from "../../../core/transfer"
-import { showNotice } from "../../../state/notice"
-import { cancelAllNotifications, notificationsAllowed } from "../../../state/notifications"
+import { settings, setThemeMode, setReasoningMode, setFontScale, FONT_SCALE_PRESETS, type ThemeMode } from "../../../state/settings"
 import Config from "react-native-config"
 
 export function SettingsScreen({ navigation }: { navigation: any }) {
-  const snap = useSnapshot(settings)
   const insets = useSafeAreaInsets()
-  const [confirmAuto, setConfirmAuto] = useState(false)
-  const [confirmNotifications, setConfirmNotifications] = useState(false)
-
-  // Full-app transfer (rule 38): the one surface that imports/exports ALL five kinds in one stream.
-  const backup = useYamlTransfer({
-    navigation,
-    accepted: ALL_KINDS,
-    filePrefix: "backup",
-    noun: "app data",
-    withSecrets: true,
-    exportDescription:
-      "Writes one backup stream: v1/provider documents, v1/git_credential documents, v1/system_prompt documents, v1/skill documents, then the single v1/app_settings document (theme, reasoning mode, font size, auto-approve, completion notifications). Secret values are written as \"-- DEDUCTED --\" placeholders unless you include them.",
-    importDescription:
-      "Apply a full or partial v1/* backup: every document whose kind this app knows is routed to its registry (the kind pages can also import single-kind streams on their own). Ids are preserved whenever they are free.",
-  })
-
-  const toggleAutoApprove = (next: boolean) => {
-    if (next) setConfirmAuto(true)
-    else setAutoApproveWrites(false)
-  }
-
-  /** Opt-in flow (rule: switch default off): explain → Android runtime permission → enable. Denial bounces the switch back off. */
-  const enableNotifications = async () => {
-    setConfirmNotifications(false)
-    try {
-      if (Platform.OS === "android" && Number(Platform.Version) >= 33) {
-        const result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS)
-        if (result !== PermissionsAndroid.RESULTS.GRANTED) {
-          showNotice(
-            "Notification permission was denied. You can retry the switch, or allow notifications in system settings.",
-            { title: "Permission denied" }
-          )
-          return
-        }
-      }
-      if (!(await notificationsAllowed())) {
-        showNotice(
-          "Notification permission was denied. You can retry the switch, or allow notifications in system settings.",
-          { title: "Permission denied" }
-        )
-        return
-      }
-      setCompletionNotifications(true)
-    } catch (err: any) {
-      showNotice(String(err?.message ?? err), { title: "Notifications unavailable" })
-    }
-  }
-
-  const toggleNotifications = (next: boolean) => {
-    if (next) {
-      setConfirmNotifications(true)
-      return
-    }
-    setCompletionNotifications(false)
-    cancelAllNotifications()
-  }
+  const snap = useSnapshot(settings)
 
   const fontPresets = [
     { scale: FONT_SCALE_PRESETS[0], label: "Small" },
@@ -82,8 +26,22 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
     { scale: FONT_SCALE_PRESETS[3], label: "Extra large" },
   ]
 
+  // Full-app transfer (rule 38): the one surface that imports/exports EVERY kind in one stream.
+  const backup = useYamlTransfer({
+    navigation,
+    accepted: ALL_KINDS,
+    filePrefix: "backup",
+    noun: "app data",
+    withSecrets: true,
+    exportDescription:
+      "Writes one backup stream: v1/provider documents, v1/git_credential documents, v1/system_prompt documents, v1/skill documents, the single v1/app_settings document (theme, reasoning mode, font size, auto-approve, completion notifications), and the single v1/tls_ca document for the runner CA when one exists. Secret values are written as \"-- DEDUCTED --\" placeholders unless you include them.",
+    importDescription:
+      "Apply a full or partial v1/* backup: every document whose kind this app knows is routed to its registry (the kind pages can also import single-kind streams on their own). Ids are preserved whenever they are free.",
+  })
+
   return (
     <ScrollView style={styles.screen} contentContainerStyle={{ paddingBottom: insets.bottom }}>
+      {/* The nine entries — agreed order, copy/icons unchanged, Debug stays APP_DEBUG-gated. */}
       <List.Section>
         <List.Item
           style={styles.listItem}
@@ -119,6 +77,30 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         <Divider />
         <List.Item
           style={styles.listItem}
+          title="Approval"
+          description="Let AI file writes run without per-step confirmation"
+          left={(p) => <List.Icon {...p} icon="shield-check-outline" />}
+          onPress={() => navigation.navigate("SettingsApproval")}
+        />
+        <Divider />
+        <List.Item
+          style={styles.listItem}
+          title="Background & Notifications"
+          description="Completion notifications and battery optimization"
+          left={(p) => <List.Icon {...p} icon="bell-outline" />}
+          onPress={() => navigation.navigate("SettingsBackground")}
+        />
+        <Divider />
+        <List.Item
+          style={styles.listItem}
+          title="Remote Runner"
+          description="Run commands on a machine you own (experimental)"
+          left={(p) => <List.Icon {...p} icon="server-network" />}
+          onPress={() => navigation.navigate("SettingsRunner")}
+        />
+        <Divider />
+        <List.Item
+          style={styles.listItem}
           title="Global Git Config"
           description="Credentials, commit author, and trusted SSH hosts"
           left={(p) => <List.Icon {...p} icon="git" />}
@@ -139,16 +121,9 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
             />
           </>
         )}
-        <Divider />
-        <List.Item
-          style={styles.listItem}
-          title="About"
-          description={Config.APP_VERSION ? `v${Config.APP_VERSION}` : "-"}
-          left={(p) => <List.Icon {...p} icon="information-outline" />}
-          onPress={() => navigation.navigate("About")}
-        />
       </List.Section>
 
+      {/* Appearance blocks — moved verbatim from the removed second-level Appearance screen. */}
       <List.Section>
         <List.Subheader>Theme</List.Subheader>
         <RadioButton.Group onValueChange={(v) => setThemeMode(v as ThemeMode)} value={snap.themeMode}>
@@ -179,71 +154,11 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
       </List.Section>
 
       <List.Section>
-        <List.Subheader>Tool approval</List.Subheader>
-        <List.Item
-          style={styles.listItem}
-          title="Auto-approve writes"
-          description="When on, AI file writes/edits/downloads run without per-step confirmation"
-          left={(p) => <List.Icon {...p} icon="shield-check-outline" />}
-          onPress={() => toggleAutoApprove(!snap.autoApproveWrites)}
-          right={() => (
-            <View style={styles.switchWrap}>
-              <Switch value={snap.autoApproveWrites} onValueChange={toggleAutoApprove} />
-            </View>
-          )}
-        />
-        <ConfirmDialog
-          visible={confirmAuto}
-          title="Enable auto-approve?"
-          body="AI file writes, edits, and URL downloads will run automatically without asking each time. Judge risky operations yourself; the choice is kept across restarts."
-          confirmLabel="Enable"
-          danger
-          onConfirm={() => {
-            setAutoApproveWrites(true)
-            setConfirmAuto(false)
-          }}
-          onCancel={() => setConfirmAuto(false)}
-        />
-      </List.Section>
-
-      <List.Section>
-        <List.Subheader>Background & notifications</List.Subheader>
-        <List.Item
-          style={styles.listItem}
-          title="Completion notifications"
-          description="Notify when replies finish in the background"
-          left={(p) => <List.Icon {...p} icon="bell-outline" />}
-          onPress={() => toggleNotifications(!snap.completionNotifications)}
-          right={() => (
-            <View style={styles.switchWrap}>
-              <Switch value={snap.completionNotifications} onValueChange={toggleNotifications} />
-            </View>
-          )}
-        />
-        <Divider />
-        <List.Item
-          style={styles.listItem}
-          title="Battery optimization"
-          description="Keep background replies alive"
-          left={(p) => <List.Icon {...p} icon="battery-heart-variant" />}
-          onPress={() => navigation.navigate("BatteryOptimization")}
-        />
-        <ConfirmDialog
-          visible={confirmNotifications}
-          title="Enable notifications?"
-          body="You'll get a notification when a reply finishes or needs your attention while CafebeeAI is in the background. Android will ask for permission next."
-          confirmLabel="Continue"
-          onConfirm={() => void enableNotifications()}
-          onCancel={() => setConfirmNotifications(false)}
-        />
-      </List.Section>
-
-      <List.Section>
-        <List.Subheader>Data & backup</List.Subheader>
+        <List.Subheader>Data & Backup</List.Subheader>
         <List.Item
           style={styles.listItem}
           title="Export all data"
-          description="One YAML stream: providers, git credentials, prompts, skills, settings"
+          description="One YAML stream: providers, git credentials, prompts, skills, settings, runners"
           left={(p) => <List.Icon {...p} icon="export-variant" />}
           onPress={backup.openExport}
         />
@@ -257,6 +172,17 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         />
       </List.Section>
 
+      <List.Section>
+        <List.Subheader>About App</List.Subheader>
+        <List.Item
+          style={styles.listItem}
+          title="About"
+          description={Config.APP_VERSION ? `v${Config.APP_VERSION}` : "-"}
+          left={(p) => <List.Icon {...p} icon="information-outline" />}
+          onPress={() => navigation.navigate("About")}
+        />
+      </List.Section>
+
       {backup.dialogs}
     </ScrollView>
   )
@@ -266,5 +192,4 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   listItem: { minHeight: 44, paddingVertical: 2 },
   radioRow: { paddingVertical: 3 },
-  switchWrap: { justifyContent: "center", marginRight: 4 },
 })

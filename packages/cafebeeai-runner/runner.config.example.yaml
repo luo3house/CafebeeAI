@@ -15,14 +15,14 @@ listen_port: 8787
 # 1 = HTTPS (default), 0 = plain HTTP.
 # Only the integers 1 and 0 are accepted - `true`/`false` is rejected on purpose, because a YAML
 # boolean-vs-integer mix-up here would silently turn TLS off.
-ssl_enable: 0
-# The leaf certificate + key from the app (Settings > Remote runner > Runner CA).
+ssl_enable: 1
+# The leaf certificate + key from the app (Settings > Remote Runner > Runner CA).
 # Required when ssl_enable is 1; ignored when it is 0.
 ssl_crt: ./leaf.crt
 ssl_key: ./leaf.key
 
 # Bearer token. Must equal the access token typed into the app's runner form.
-token: abcde
+token: replace-with-the-token-you-typed-in-the-app
 
 # Where environment workspaces are created (one subdirectory per environment).
 workspace_root: ./workspaces
