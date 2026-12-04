@@ -20,6 +20,7 @@ import { ChatScreen } from "../ui/screens/chat/chat.screen"
 import { ProjectManageScreen } from "../ui/screens/projects/project-manage.screen"
 import { ProjectFilesScreen } from "../ui/screens/projects/project-files.screen"
 import { StaticFsScreen } from "../ui/screens/projects/static-fs.screen"
+import { StaticFsRootPickerScreen } from "../ui/screens/projects/static-fs-root-picker.screen"
 import { FilePreviewScreen } from "../ui/screens/projects/file-preview.screen"
 import { TextEditorScreen } from "../ui/screens/shared/text-editor.screen"
 import type { TextEditorParams } from "../core/text-editor"
@@ -63,6 +64,7 @@ export type RootStackParamList = {
   ProjectManage: undefined
   ProjectFiles: { projectId?: string } | undefined
   StaticFs: { projectId: string }
+  StaticFsRootPicker: { projectId: string }
   FilePreview: { name: string; path: string }
   TextEditor: TextEditorParams
   SettingsHome: undefined
@@ -182,6 +184,7 @@ export function RootNavigator() {
         <Stack.Screen name="ProjectManage" component={ProjectManageScreen} options={{ title: "Projects" }} />
         <Stack.Screen name="ProjectFiles" component={ProjectFilesScreen} options={{ title: "Project Files" }} />
         <Stack.Screen name="StaticFs" component={StaticFsScreen} options={{ title: "File Server" }} />
+        <Stack.Screen name="StaticFsRootPicker" component={StaticFsRootPickerScreen} options={{ title: "Choose root directory" }} />
         <Stack.Screen name="FilePreview" component={FilePreviewScreen} options={{ title: "File Preview" }} />
         <Stack.Screen name="TextEditor" component={TextEditorScreen} options={{ title: "Edit" }} />
         <Stack.Screen name="SettingsHome" component={SettingsScreen} options={{ title: "Settings" }} />

@@ -1,13 +1,16 @@
 /**
  * Static file server (single global Lighttpd instance enforced by the library):
  * one project directory served at a time, per-project preferences persisted in config.yaml (`static_fs`).
+ * The serve root (doc-root replacement) is an in-memory per-project override - default is the project root,
+ * narrowed only through the chooser screen; never persisted (rule 33).
  * Lifecycle is explicit-only: no cold-start restore, no background stop, survives project switching;
  * starting another project's server requires the caller to confirm stealing the slot (stop first, then start).
  * The Server instance itself is module-level (not serializable); valtio only mirrors UI state.
  */
 import { proxy } from "valtio"
 import StaticServer, { STATES, getActiveServerId } from "@dr.pogodin/react-native-static-server"
-import { projectRoot } from "../core/projects"
+import { projectRoot, projectDir, normalizeProjectRelPath } from "../core/projects"
+import { statOf } from "../core/fs"
 import { loadConfig, setPreferences, type StaticFsSpec } from "../core/config"
 
 export type FsNetMode = "local" | "any"
@@ -50,6 +53,34 @@ export function isValidFsPort(n: unknown): n is number {
   return typeof n === "number" && Number.isInteger(n) && n >= 1024 && n <= 65535
 }
 
+/**
+ * Serve root override per project: in-project relative path, "" = the project root itself (the default).
+ * Memory-only by decision (rule 33): a module-level valtio record keyed by projectId - it survives stop/restart
+ * and project switches within one JS session, but a cold start / Metro reload resets every project to its root
+ * (the server does not survive either, so nothing silently re-exposes a narrowed root; config.yaml and export
+ * zips never see this value). The File Server page reads it through useSnapshot, so the picker's write lands
+ * immediately after goBack().
+ */
+export const fsRoots = proxy<Record<string, string>>({})
+
+/** Current serve root for a project ("" = project root). */
+export function getFsRoot(projectId: string): string {
+  return fsRoots[projectId] ?? ""
+}
+
+/** Set/reset the serve root; an empty or non-normalizable path resets to the project root. */
+export function setFsRoot(projectId: string, rel: string): void {
+  const clean = normalizeProjectRelPath(rel)
+  if (!clean) delete fsRoots[projectId]
+  else fsRoots[projectId] = clean
+}
+
+/** Absolute directory the server serves for this project (project root unless an override is set). */
+export function resolveFsDir(projectId: string): string {
+  const rel = fsRoots[projectId]
+  return rel ? projectDir(projectId, rel) : projectRoot(projectId)
+}
+
 export function isFsServing(projectId: string): boolean {
   return staticFs.status === "running" && staticFs.projectId === projectId
 }
@@ -78,16 +109,28 @@ export async function startFs(projectId: string, port: number, netMode: FsNetMod
   try {
     const orphanId = await getActiveServerId()
     if (orphanId !== null && orphanId !== undefined) {
-      const orphan = new StaticServer({ id: orphanId, state: STATES.ACTIVE, fileDir: projectRoot(projectId) })
+      const orphan = new StaticServer({ id: orphanId, state: STATES.ACTIVE, fileDir: resolveFsDir(projectId) })
       await orphan.stop()
     }
   } catch {
     // best-effort: if the reattach-stop fails, the real start below surfaces the actual error
   }
+  // Serve-root pre-check (rule 33): never silently fall back to the project root - the copied address
+  // would then expose more than the user chose. Missing / not-a-directory keeps the server off.
+  const dir = resolveFsDir(projectId)
+  const st = await statOf(dir)
+  if (!st || st.type !== "directory") {
+    const rel = getFsRoot(projectId)
+    throw new Error(
+      rel
+        ? `Root directory "${rel}" no longer exists. Pick another folder (or reset to the project root) and try again.`
+        : "The project directory no longer exists."
+    )
+  }
   staticFs.status = "starting"
   staticFs.projectId = projectId
   const inst = new StaticServer({
-    fileDir: projectRoot(projectId),
+    fileDir: dir,
     port,
     nonLocal: netMode === "any",
     stopInBackground: false,
