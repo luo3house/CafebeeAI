@@ -18,6 +18,7 @@ import { listProjects } from "../../../core/projects"
 import { showNotice } from "../../../state/notice"
 import {
   staticFs,
+  fsRoots,
   loadFsPrefs,
   saveFsPrefs,
   startFs,
@@ -27,15 +28,20 @@ import {
   type FsNetMode,
 } from "../../../state/staticfs"
 import { ConfirmDialog } from "../../components/confirm-dialog"
+import { AppPressable } from "../../components/app-pressable"
 
 type Props = NativeStackScreenProps<RootStackParamList, "StaticFs">
 
-export function StaticFsScreen({ route }: Props) {
+export function StaticFsScreen({ navigation, route }: Props) {
   const projectId = route.params.projectId
   const theme = useTheme()
   const insets = useSafeAreaInsets()
   const snap = useSnapshot(staticFs)
+  const rootsSnap = useSnapshot(fsRoots)
   const runtimeSnap = useSnapshot(runtime)
+  // In-memory serve root ("" = project root). Shown as-is even when the directory has since been
+  // deleted - no existence probe, no warning (the Start pre-check is the only gate, rule 33).
+  const rootRel = rootsSnap[projectId] ?? ""
 
   const [portText, setPortText] = useState("")
   const [netMode, setNetMode] = useState<FsNetMode>("local")
@@ -205,6 +211,27 @@ export function StaticFsScreen({ route }: Props) {
 
       <Divider />
 
+      {/* Serve root (rule 33): in-project directory served as the doc root; the whole row opens the
+          chooser. Shown verbatim even if the directory was deleted since - no probe, no warning. */}
+      <Text style={[styles.sectionTitle, { color: theme.colors.onSurface, fontSize: fs(theme, 14) }]}>Root directory</Text>
+      <AppPressable
+        disabled={locked}
+        onPress={() => navigation.navigate("StaticFsRootPicker", { projectId })}
+        pressedStyle={{ opacity: 1 }}
+      >
+        <View style={styles.rootRow}>
+          <Text
+            style={[styles.rootText, { color: rootRel ? theme.colors.onSurface : theme.colors.onSurfaceVariant, fontSize: fs(theme, 14) }]}
+            numberOfLines={1}
+          >
+            {rootRel || "Project root"}
+          </Text>
+          <Icon source="chevron-right" size={18} color={theme.colors.onSurfaceVariant} />
+        </View>
+      </AppPressable>
+
+      <Divider />
+
       <Text style={[styles.sectionTitle, { color: theme.colors.onSurface, fontSize: fs(theme, 14) }]}>Address</Text>
       {runningHere ? (
         <View>
@@ -273,6 +300,8 @@ const styles = StyleSheet.create({
   portInput: { minHeight: 0 },
   randomBtn: { borderRadius: 17 },
   radioRow: { paddingVertical: 2 },
+  rootRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8 },
+  rootText: { flex: 1, fontFamily: "monospace" },
   warnRow: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 4 },
   warnText: { flex: 1 },
   originBox: { borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10 },
