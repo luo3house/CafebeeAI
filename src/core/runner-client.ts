@@ -209,7 +209,8 @@ export async function packProjectPath(projectId: string, relPath: string): Promi
 
 /**
  * `/v1/health`. There is no protocol-version gate any more: `version` is reported as a fact, and a mismatch between
- * it and `tls` and the URL scheme is something the UI surfaces rather than fails on.
+ * it and `tls` and the URL scheme is something the UI surfaces rather than fails on. The route is authenticated, so a
+ * missing/wrong token surfaces here as `auth_failed` - the app always sends the token it holds (or the form typed).
  */
 export async function runnerHealth(
   runner: RunnerRecord,
@@ -239,7 +240,6 @@ export async function runnerHealth(
         host: typeof raw.host === "string" ? raw.host : "",
         uptimeSec: typeof raw.uptimeSec === "number" ? raw.uptimeSec : 0,
         tls: raw.tls === true,
-        before_script: raw.before_script === true,
       },
     }
   } catch {

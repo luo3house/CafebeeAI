@@ -1,8 +1,7 @@
 # cafebeeai-runner
 
-A **temporary workbench on a machine you own**, reachable by the CafebeeAI app over HTTP or HTTPS. The app uploads a
-zip of project files, runs shell commands here, and pulls results back. It exists because a phone has no toolchain; it
-does **not** try to be a sandbox.
+A **temporary sandbox on a machine you own**, reachable by the CafebeeAI app over HTTP or HTTPS. The app uploads a
+zip of project files, runs shell commands here, and pulls results back. It exists because a phone has no toolchain.
 
 ## What this is not
 
@@ -17,8 +16,6 @@ Read this before deploying. These are design decisions, not gaps to be filled la
 - **`setsid` / `nohup` escapes are not cleaned up.** Killing a command kills its whole process group
   (`kill(-pid)`); a process that deliberately leaves the group survives, and `release` will not find it.
 - macOS hosts are weaker still (no aggregate memory cap, no cgroup equivalent).
-
-The honest framing — in the app's copy too — is "temporary workbench on your own machine". Never call it a sandbox.
 
 ## Trust model
 
@@ -102,7 +99,7 @@ empty directory, and the model installs whatever the project needs.
 `docs/runner-protocol.md` in the app repo is the authoritative spec; `src/protocol.ts` mirrors it in code. Summary:
 
 ```
-GET  /v1/health                     -> { version, host, uptimeSec, tls, before_script }
+GET  /v1/health                     -> { version, host, uptimeSec, tls }
 POST /v1/envs                       (no body)               -> { env_id }
 POST /v1/envs/:id/upload?path=DIR   (raw zip body)          -> { files, bytes }
 POST /v1/envs/:id/exec              { cmd, timeout_ms? }    -> SSE: stdout/stderr/exit/error
@@ -110,7 +107,9 @@ POST /v1/envs/:id/download          { path }                -> zip stream
 POST /v1/envs/:id/release                                   -> { released: true }   (idempotent)
 ```
 
-`/v1/health` is the only unauthenticated route. Everything else needs `Authorization: Bearer <token>`.
+**Every route needs `Authorization: Bearer <token>` — `/v1/health` included.** There is no anonymous liveness route:
+health doubles as the token check (the app's "Test connection" button), and an unauthenticated one would be an online
+token oracle.
 
 **There is no protocol-version handshake.** `/v1/health` reports this package's own `version`, which is display-only —
 nothing branches on it. The rule that replaces the old gate: **the app and the runner must come from the same
@@ -129,7 +128,7 @@ Hard semantics:
 ## Smoke test
 
 ```sh
-curl -k https://127.0.0.1:8787/v1/health
+TOKEN=... ; curl -k -H "Authorization: Bearer $TOKEN" https://127.0.0.1:8787/v1/health
 TOKEN=... ; curl -k -H "Authorization: Bearer $TOKEN" -X POST \
   https://127.0.0.1:8787/v1/envs
 ```

@@ -162,22 +162,23 @@ async function handle(req: IncomingMessage, res: ServerResponse, envs: EnvManage
   const url = new URL(req.url ?? "/", "https://runner.local")
   const path = url.pathname.replace(/\/+$/, "") || "/"
 
-  // Health is the ONE unauthenticated route: the app calls it before it has any reason to send a token, and it
-  // leaks only the version, the host name and two booleans.
+  // EVERY route requires the bearer token - health included. There is no anonymous liveness route: an unauthenticated
+  // health would double as an online token oracle, so the check runs before any route is answered.
+  if (!tokenMatches(bearerOf(req), config.token)) {
+    throw new RunnerError("auth_failed", "The runner rejected the access token.")
+  }
+
+  // Health is the liveness probe (and the token check the human runs from the app's Test connection button). It leaks
+  // only the version, the host name and one boolean.
   if (req.method === "GET" && path === "/v1/health") {
     const body: HealthResponse = {
       version: RUNNER_VERSION,
       host: hostname(),
       uptimeSec: envs.uptimeSec,
       tls: config.sslEnabled,
-      before_script: envs.hasBeforeScript,
     }
     json(res, 200, body)
     return
-  }
-
-  if (!tokenMatches(bearerOf(req), config.token)) {
-    throw new RunnerError("auth_failed", "The runner rejected the access token.")
   }
 
   // No request body: an environment is an empty workspace, there is nothing to specify.

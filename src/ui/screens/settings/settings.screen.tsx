@@ -77,6 +77,14 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         <Divider />
         <List.Item
           style={styles.listItem}
+          title="Skill Hub"
+          description="Browse and add built-in skill templates"
+          left={(p) => <List.Icon {...p} icon="compass-outline" />}
+          onPress={() => navigation.navigate("SkillHub")}
+        />
+        <Divider />
+        <List.Item
+          style={styles.listItem}
           title="Approval"
           description="Let AI file writes run without per-step confirmation"
           left={(p) => <List.Icon {...p} icon="shield-check-outline" />}
@@ -94,7 +102,7 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         <List.Item
           style={styles.listItem}
           title="Remote Runner"
-          description="Run commands on a machine you own (experimental)"
+          description="Run commands on a machine you own"
           left={(p) => <List.Icon {...p} icon="server-network" />}
           onPress={() => navigation.navigate("SettingsRunner")}
         />

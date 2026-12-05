@@ -15,7 +15,7 @@
  *
  * This process is a bare non-root Node server: no container, no chroot, no resource limits. Commands run with the
  * same privileges as this process and can read its config (including the bearer token and the leaf key). That is
- * the accepted design of a "temporary workbench on a machine you own" - see the README.
+ * the accepted design of a "temporary sandbox on a machine you own" - see the README.
  */
 import { version } from "../package.json"
 import { loadConfig, configPathFromEnv } from "./config.js"

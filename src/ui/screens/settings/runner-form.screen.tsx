@@ -70,6 +70,13 @@ export function RunnerFormScreen({ navigation, route }: Props) {
       showNotice(result.message, { title: "Check the form" })
       return
     }
+    // The token is required to USE a runner (every route, health included, rejects a missing one), so the form refuses
+    // to save without one. The check lives here rather than in `validateRunnerInput` because the YAML import may
+    // legitimately create a skeleton entry without a secret.
+    if (!token.trim() && !tokenSet) {
+      showNotice("Enter the access token first.", { title: "Missing access token" })
+      return
+    }
     setSaving(true)
     try {
       const registry = kRunnerRegistry()
@@ -87,7 +94,7 @@ export function RunnerFormScreen({ navigation, route }: Props) {
     } finally {
       setSaving(false)
     }
-  }, [name, baseUrl, tags, token, record, navigation])
+  }, [name, baseUrl, tags, token, tokenSet, record, navigation])
 
   /**
    * Health check against the CURRENT form values. There is no protocol-version gate any more, so a successful
@@ -98,6 +105,10 @@ export function RunnerFormScreen({ navigation, route }: Props) {
     const trimmed = baseUrl.trim().replace(/\/+$/, "")
     if (!/^https?:\/\/[^\s/]+/i.test(trimmed)) {
       showNotice("Enter a Base URL starting with http:// or https:// first.", { title: "Missing Base URL" })
+      return
+    }
+    if (!token.trim() && !tokenSet) {
+      showNotice("Enter the access token first.", { title: "Missing access token" })
       return
     }
     setTesting(true)
@@ -115,16 +126,17 @@ export function RunnerFormScreen({ navigation, route }: Props) {
       const health = await runnerHealth(probe, { baseUrl: trimmed, token: token.trim() || undefined })
       if (!health.ok || !health.value) {
         setLastCheck(null)
-        showNotice(health.error ?? "The runner did not answer.", { title: "Connection failed" })
+        const message = health.error ?? "The runner did not answer."
+        showNotice(
+          health.code === "auth_failed"
+            ? `${message}\n\nCheck the access token field, or update the token in the runner's config.yaml.`
+            : message,
+          { title: "Connection failed" }
+        )
         return
       }
       const h = health.value
-      const parts = [
-        `version: ${h.version || "unknown"}`,
-        `host: ${h.host || "unknown"}`,
-        h.tls ? "TLS: on" : "TLS: off",
-        h.before_script ? "setup script: yes" : "setup script: none",
-      ]
+      const parts = [`version: ${h.version || "unknown"}`, `host: ${h.host || "unknown"}`, h.tls ? "TLS: on" : "TLS: off"]
       setLastCheck(`Connected · ${parts.join(" · ")}`)
       if (!h.tls && isSecureUrl(trimmed)) {
         showNotice(
@@ -147,7 +159,7 @@ export function RunnerFormScreen({ navigation, route }: Props) {
     } finally {
       setTesting(false)
     }
-  }, [baseUrl, token, record, name, tags])
+  }, [baseUrl, token, tokenSet, record, name, tags])
 
   const onDelete = useCallback(async () => {
     if (!record) return
@@ -210,7 +222,7 @@ export function RunnerFormScreen({ navigation, route }: Props) {
             autoCapitalize="none"
             autoCorrect={false}
             secureTextEntry
-            placeholder={tokenSet ? "Stored - type to replace" : "Optional"}
+            placeholder={tokenSet ? "Stored - type to replace" : "Required"}
           />
 
           <Button

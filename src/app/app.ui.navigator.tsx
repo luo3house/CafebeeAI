@@ -39,6 +39,7 @@ import { ConversationsScreen } from "../ui/screens/chat/conversations.screen"
 import { ModelPickerScreen } from "../ui/screens/chat/model-picker.screen"
 import { SystemPromptsScreen } from "../ui/screens/settings/system-prompts.screen"
 import { SkillsScreen } from "../ui/screens/settings/skills.screen"
+import { SkillHubScreen } from "../ui/screens/settings/skill-hub.screen"
 import { RunnersScreen } from "../ui/screens/settings/runners.screen"
 import { RunnerFormScreen } from "../ui/screens/settings/runner-form.screen"
 import { RunnerCaScreen } from "../ui/screens/settings/runner-ca.screen"
@@ -82,6 +83,7 @@ export type RootStackParamList = {
   ModelPicker: undefined
   SystemPrompts: undefined
   Skills: undefined
+  SkillHub: undefined
   Runners: undefined
   RunnerForm: { runnerId?: string } | undefined
   RunnerCa: undefined
@@ -202,6 +204,7 @@ export function RootNavigator() {
         <Stack.Screen name="ModelPicker" component={ModelPickerScreen} options={{ title: "Select Provider / Model" }} />
         <Stack.Screen name="SystemPrompts" component={SystemPromptsScreen} options={{ title: "System Prompts" }} />
         <Stack.Screen name="Skills" component={SkillsScreen} options={{ title: "Skills" }} />
+        <Stack.Screen name="SkillHub" component={SkillHubScreen} options={{ title: "Skill Hub" }} />
         <Stack.Screen name="Runners" component={RunnersScreen} options={{ title: "Runner Management" }} />
         <Stack.Screen name="RunnerForm" component={RunnerFormScreen} options={{ title: "Runner" }} />
         <Stack.Screen name="RunnerCa" component={RunnerCaScreen} options={{ title: "Runner CA" }} />

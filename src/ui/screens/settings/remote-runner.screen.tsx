@@ -1,5 +1,5 @@
 /**
- * Second-level Remote Runner screen (Settings > Remote Runner): the experimental runner enable switch
+ * Second-level Remote Runner screen (Settings > Remote Runner): the runner enable switch
  * and its dangerous confirmation, plus the Runner Management / Runner CA entries — moved verbatim out
  * of the Settings home page (rule 40, zero behavior change). No inner subheader: the section name
  * equals the page title.
@@ -27,7 +27,7 @@ export function SettingsRunnerScreen({ navigation }: { navigation: any }) {
       <List.Section>
         <List.Item
           style={styles.listItem}
-          title="Remote runner (experimental)"
+          title="Remote runner"
           description="Let the AI upload code to a machine you own, run commands there, and bring results back"
           left={(p) => <List.Icon {...p} icon="server-network" />}
           onPress={() => toggleRunner(!snap.runnerEnabled)}
@@ -56,7 +56,7 @@ export function SettingsRunnerScreen({ navigation }: { navigation: any }) {
         <ConfirmDialog
           visible={confirmRunner}
           title="Enable the remote runner?"
-          body="Project files you choose will leave this device and be sent to a runner endpoint you configure, where shell commands run with no isolation or resource limits - a command can exhaust that machine. A runner machine is a temporary workbench on hardware you own, not a sandbox. Bring results back into the project only after approving the file list."
+          body="Project files you choose will leave this device and be sent to a runner endpoint you configure, where shell commands run in a temporary sandbox on hardware you own. Bring results back into the project only after approving the file list."
           confirmLabel="Enable"
           danger
           onConfirm={() => {

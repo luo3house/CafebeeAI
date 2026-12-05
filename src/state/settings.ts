@@ -23,7 +23,7 @@ export const settings = proxy<{
   autoApproveWrites: boolean
   fontScale: number
   completionNotifications: boolean
-  /** Experimental (rule 40): gates the remote-runner tools. Off = no runner tools are offered to the model. */
+  /** Rule 40: gates the remote-runner tools. Off = no runner tools are offered to the model. */
   runnerEnabled: boolean
 }>({
   themeMode: "newsprint",

@@ -76,10 +76,6 @@ export class EnvManager {
     return Math.floor((Date.now() - this.startedAt) / 1000)
   }
 
-  get hasBeforeScript(): boolean {
-    return this.opts.beforeScript.length > 0
-  }
-
   start(): void {
     if (this.sweeper) return
     const tick = Math.max(5000, Math.min(60000, Math.floor(this.opts.idleTtlMs / 4)))
