@@ -22,7 +22,7 @@ export interface SkillHubEntry {
 export const SKILL_HUB: readonly SkillHubEntry[] = Object.freeze([
   Object.freeze({
     id: "hub-runner-tools",
-    suggestedName: "runner-tools",
+    suggestedName: "use-runner",
     description: "Remote tool workflow: build on your own machine, bring artifacts back.",
     content: `Remote runner tools are available for work that must run outside this device
 (building native code, running toolchains, heavy computation). The runner is a temporary sandbox on a machine the user owns. Only use it when the user asks for remote work or the task is impossible on-device.

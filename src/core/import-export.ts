@@ -103,6 +103,16 @@ export async function openFileExternally(name: string, path: string): Promise<vo
   await shareFileFromCache(name, staged, type)
 }
 
+/**
+ * Hand a sandbox file to the system share sheet for saving elsewhere (iOS fallback for "Export to
+ * Downloads", which has no public Download directory there). Same cache staging as every other share.
+ */
+export async function shareFileForSaving(name: string, path: string): Promise<void> {
+  await sweepShareCache()
+  const staged = await stageCopy(name, path)
+  await shareFileFromCache(name, staged, mimeForFile(name))
+}
+
 async function readBytes(path: string): Promise<number[]> {
   return ReactNativeBlobUtil.fs.readFile(path, "ascii")
 }

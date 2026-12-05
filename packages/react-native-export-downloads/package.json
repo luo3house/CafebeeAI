@@ -1,0 +1,26 @@
+{
+  "name": "react-native-export-downloads",
+  "version": "0.1.0",
+  "description": "Copy a sandbox file into the device's public Download directory (MediaStore on Android 10+, plain file copy below)",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "react-native": "src/index.ts",
+  "codegenConfig": {
+    "name": "exportdownloadsSpec",
+    "type": "modules",
+    "jsSrcsDir": "src",
+    "android": {
+      "javaPackageName": "com.cafebeeai.exportdownloads"
+    }
+  },
+  "peerDependencies": {
+    "react": "*",
+    "react-native": "*"
+  },
+  "keywords": [
+    "react-native",
+    "downloads",
+    "mediastore"
+  ],
+  "license": "MIT"
+}

@@ -37,6 +37,7 @@
     "react-native-linear-gradient": "3.0.0-beta.2",
     "react-native-paper": "^5.15.4",
     "react-native-app-notify": "file:./packages/react-native-app-notify",
+    "react-native-export-downloads": "file:./packages/react-native-export-downloads",
     "react-native-pocket-git": "file:./packages/react-native-pocket-git",
     "react-native-runner-http": "file:./packages/react-native-runner-http",
     "react-native-reanimated": "4.5.1",

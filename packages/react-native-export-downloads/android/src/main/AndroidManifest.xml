@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+  <!-- Android 8/9 only: writing into the public Download directory is a plain file copy there, which
+       needs the legacy storage permission. Android 10+ goes through MediaStore and needs nothing
+       (hence maxSdkVersion - the permission must not even be requested on newer releases). -->
+  <uses-permission
+    android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+    android:maxSdkVersion="28" />
+
+</manifest>

@@ -36,6 +36,7 @@ import { extname, isLikelyBinaryExtension, isTextExtension } from "../../../core
 import { detectContentKind } from "../../../core/file-sniff"
 import { openFileExternally } from "../../../core/import-export"
 import { MarkdownBlock, splitMarkdownBlocks } from "../../components/markdown"
+import { useExportToDownloads } from "../../components/export-to-downloads"
 import { showNotice } from "../../../state/notice"
 import { showToast } from "../../../state/toast"
 
@@ -88,6 +89,8 @@ export function FilePreviewScreen({ navigation, route }: Props) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuPos, setMenuPos] = useState({ x: 0, y: insets.top + 8 })
   const firstFocusRef = useRef(false)
+  // Header-menu "Export to Downloads" plus its overwrite / keep-both dialog
+  const exportToDownloads = useExportToDownloads()
 
   useEffect(() => {
     navigation.setOptions({
@@ -272,6 +275,14 @@ export function FilePreviewScreen({ navigation, route }: Props) {
           />
         ) : null}
         <Menu.Item title="Open with..." leadingIcon="open-in-new" onPress={doOpen} />
+        <Menu.Item
+          title="Export to Downloads"
+          leadingIcon="download-outline"
+          onPress={() => {
+            setMenuOpen(false)
+            exportToDownloads.start({ name, path })
+          }}
+        />
       </Menu>
 
       {phase.kind === "loading" ? (
@@ -322,6 +333,7 @@ export function FilePreviewScreen({ navigation, route }: Props) {
           </Button>
         </View>
       )}
+      {exportToDownloads.dialogs}
     </View>
   )
 }

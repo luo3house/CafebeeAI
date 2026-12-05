@@ -5,12 +5,14 @@
  * copies the content as a NORMAL skill via `kSkillStore().create`: a snapshot with no link back to the hub
  * (no `sourceId`, no "already added" check - repeats allowed, name uniqueness is the only constraint).
  * Row tap = shared TextEditor readOnly preview of the full text; the catalog itself is static (no create /
- * rename / delete / hide of hub entries). Add success stays on this page + toast. Rule 27 list conventions;
- * the [Add] button is a side-by-side layer OUTSIDE the row pressable (AppPressable must not nest a Paper Button).
+ * rename / delete / hide of hub entries). Add success stays on this page + toast. Rule 27 list conventions
+ * (Card + Card.Title, so icon/text spacing matches the project / session lists); the [Add] button is a
+ * side-by-side layer OUTSIDE the row pressable (AppPressable must not nest a Paper Button) and uses the
+ * DialogButton styling so its corners match dialog actions rather than a full-round pill.
  */
 import React, { useCallback, useState } from "react"
 import { FlatList, RefreshControl, StyleSheet, View } from "react-native"
-import { Button, Card, List, Text, TextInput, useTheme } from "react-native-paper"
+import { Card, List, Text, TextInput, useTheme } from "react-native-paper"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { fs } from "../../../app/app.ui.theme"
 import { AppDialog } from "../../components/app-dialog"
@@ -80,28 +82,19 @@ export function SkillHubScreen({ navigation }: { navigation: any }) {
           <Card style={styles.card}>
             <View style={styles.row}>
               <AppPressable style={styles.rowMain} onPress={() => openPreview(item)}>
-                <View style={styles.rowContent}>
-                  <List.Icon icon="lightning-bolt-outline" color={theme.colors.onSurfaceVariant} />
-                  <View style={styles.rowText}>
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.rowTitle, { color: theme.colors.onSurface, fontSize: fs(theme, 14) }]}
-                    >
-                      {item.suggestedName}
-                    </Text>
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.rowSubtitle, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 12) }]}
-                    >
-                      {item.description}
-                    </Text>
-                  </View>
-                </View>
+                <Card.Title
+                  style={styles.cardTitle}
+                  title={item.suggestedName}
+                  titleNumberOfLines={1}
+                  subtitle={item.description}
+                  subtitleNumberOfLines={1}
+                  left={(props) => <List.Icon {...props} icon="lightning-bolt-outline" />}
+                />
               </AppPressable>
               <View style={styles.rowAction}>
-                <Button compact mode="contained" onPress={() => openAdd(item)}>
+                <DialogButton mode="contained" onPress={() => openAdd(item)}>
                   Add
-                </Button>
+                </DialogButton>
               </View>
             </View>
           </Card>
@@ -140,12 +133,9 @@ export function SkillHubScreen({ navigation }: { navigation: any }) {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   listContent: { padding: 12 },
-  card: { marginVertical: 4 },
+  card: { marginVertical: 8 },
   row: { flexDirection: "row", alignItems: "center" },
   rowMain: { flex: 1 },
-  rowContent: { flexDirection: "row", alignItems: "center", minHeight: 56, paddingRight: 8 },
-  rowText: { flex: 1, marginRight: 8 },
-  rowTitle: {},
-  rowSubtitle: { marginTop: 2 },
-  rowAction: { marginRight: 12 },
+  cardTitle: { minHeight: 56 },
+  rowAction: { marginRight: 8 },
 })
