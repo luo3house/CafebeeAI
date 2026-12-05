@@ -37,6 +37,10 @@ export const AppSettingsSpecSchema = z.object({
   // persisted locally (rule 40) but NEVER applied on import - enabling accepts files leaving the device and
   // arbitrary commands running on a remote machine, so it must be flipped locally
   runner_enabled: z.boolean().optional(),
+  // Experimental (rule 41): auto-nudge when the model goes silent right after tool results. Applied on import
+  // (safe keys - no permission / security semantics). Blank nudge text = the built-in default in llm/chat.ts.
+  experimental_auto_nudge: z.boolean().optional(),
+  experimental_nudge_text: z.string().max(2000).optional(),
 })
 
 export type AppSettingsSpec = z.infer<typeof AppSettingsSpecSchema>
