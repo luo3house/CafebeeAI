@@ -1,28 +1,19 @@
 /**
- * Settings home: the nine entry rows first (agreed order; copy and icons unchanged, the Debug row
+ * Settings home: the entry rows first (agreed order; copy and icons unchanged, the Debug row
  * keeps its APP_DEBUG gate), then the Appearance preference blocks inlined from the removed
  * second-level Appearance screen (theme / default reasoning display mode / font size — moved verbatim,
  * zero behavior change; setters still persist through state/settings.ts), then Data & Backup (the
- * rule-38 full-app YAML transfer dialogs) and the About App section.
+ * rule-38 full-app YAML transfer dialogs) and the About App section. Experimental (rule 41) is a
+ * top-level entry row into its own second-level screen (experimental.screen.tsx).
  */
 import React from "react"
-import { ScrollView, StyleSheet, View } from "react-native"
-import { List, Divider, RadioButton, Switch } from "react-native-paper"
+import { ScrollView, StyleSheet } from "react-native"
+import { List, Divider, RadioButton } from "react-native-paper"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useSnapshot } from "valtio"
 import { useYamlTransfer } from "../../components/yaml-transfer"
 import { ALL_KINDS } from "../../../core/transfer"
-import {
-  settings,
-  setThemeMode,
-  setReasoningMode,
-  setFontScale,
-  setExperimentalAutoNudge,
-  setExperimentalNudgeText,
-  DEFAULT_NUDGE_TEXT,
-  FONT_SCALE_PRESETS,
-  type ThemeMode,
-} from "../../../state/settings"
+import { settings, setThemeMode, setReasoningMode, setFontScale, FONT_SCALE_PRESETS, type ThemeMode } from "../../../state/settings"
 import Config from "react-native-config"
 
 export function SettingsScreen({ navigation }: { navigation: any }) {
@@ -35,11 +26,6 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
     { scale: FONT_SCALE_PRESETS[2], label: "Large" },
     { scale: FONT_SCALE_PRESETS[3], label: "Extra large" },
   ]
-
-  // Rule 41 (experimental): the nudge prompt preview - the user's override when set, otherwise the built-in default.
-  const customNudge = snap.experimentalNudgeText.trim()
-  const nudgePreview = customNudge || DEFAULT_NUDGE_TEXT
-  const nudgeDescription = `${customNudge ? "" : "(default) "}${nudgePreview.length > 48 ? `${nudgePreview.slice(0, 48)}…` : nudgePreview}`
 
   // Full-app transfer (rule 38): the one surface that imports/exports EVERY kind in one stream.
   const backup = useYamlTransfer({
@@ -129,6 +115,14 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
           left={(p) => <List.Icon {...p} icon="git" />}
           onPress={() => navigation.navigate("GitConfig")}
         />
+        <Divider />
+        <List.Item
+          style={styles.listItem}
+          title="Experimental"
+          description="Opt-in behaviors still being validated"
+          left={(p) => <List.Icon {...p} icon="flask-outline" />}
+          onPress={() => navigation.navigate("SettingsExperimental")}
+        />
         {/* Gate key is APP_DEBUG - never DEBUG: AGP owns BuildConfig.DEBUG implicitly, and
             dotenv.gradle's String declaration collides with it (generated BuildConfig breaks
             javac in both flavors). See AGENTS.md gotcha. */}
@@ -176,45 +170,6 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         </RadioButton.Group>
       </List.Section>
 
-      {/* Experimental (rule 41): auto-nudge when the model goes silent right after tool results. */}
-      <List.Section>
-        <List.Subheader>Experimental</List.Subheader>
-        <List.Item
-          style={styles.listItem}
-          title="Auto-nudge after empty reply"
-          description="When the model goes silent right after tool results, automatically send a follow-up prompt"
-          left={(p) => <List.Icon {...p} icon="autorenew" />}
-          onPress={() => setExperimentalAutoNudge(!snap.experimentalAutoNudge)}
-          right={() => (
-            <View style={styles.switchWrap}>
-              <Switch value={snap.experimentalAutoNudge} onValueChange={setExperimentalAutoNudge} />
-            </View>
-          )}
-        />
-        <Divider />
-        <List.Item
-          style={styles.listItem}
-          title="Nudge prompt"
-          description={nudgeDescription}
-          left={(p) => <List.Icon {...p} icon="text-box-outline" />}
-          onPress={() =>
-            navigation.navigate("TextEditor", {
-              label: "Nudge prompt",
-              initialText: nudgePreview,
-              // Blank text is legal and restores the built-in default; only the hard size cap (mirrors the zod schema) rejects.
-              validate: async (text: string) =>
-                text.length > 2000
-                  ? { ok: false, message: "The nudge prompt must be 2000 characters or fewer." }
-                  : { ok: true, value: text },
-              onSave: async (value: unknown) => {
-                const text = String(value ?? "")
-                setExperimentalNudgeText(text.trim() ? text : "")
-              },
-            })
-          }
-        />
-      </List.Section>
-
       <List.Section>
         <List.Subheader>Data & Backup</List.Subheader>
         <List.Item
@@ -254,5 +209,4 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   listItem: { minHeight: 44, paddingVertical: 2 },
   radioRow: { paddingVertical: 3 },
-  switchWrap: { justifyContent: "center", marginRight: 4 },
 })

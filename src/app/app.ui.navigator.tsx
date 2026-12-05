@@ -27,6 +27,7 @@ import type { TextEditorParams } from "../core/text-editor"
 import { SettingsScreen } from "../ui/screens/settings/settings.screen"
 import { SettingsApprovalScreen } from "../ui/screens/settings/approval.screen"
 import { SettingsBackgroundScreen } from "../ui/screens/settings/background-notifications.screen"
+import { SettingsExperimentalScreen } from "../ui/screens/settings/experimental.screen"
 import { SettingsRunnerScreen } from "../ui/screens/settings/remote-runner.screen"
 import { ProvidersScreen } from "../ui/screens/settings/providers.screen"
 import { ProviderFormScreen } from "../ui/screens/settings/provider-form.screen"
@@ -71,6 +72,7 @@ export type RootStackParamList = {
   SettingsHome: undefined
   SettingsApproval: undefined
   SettingsBackground: undefined
+  SettingsExperimental: undefined
   SettingsRunner: undefined
   Providers: undefined
   ProviderForm: { providerId?: string } | undefined
@@ -193,6 +195,7 @@ export function RootNavigator() {
         <Stack.Screen name="SettingsApproval" component={SettingsApprovalScreen} options={{ title: "Approval" }} />
         <Stack.Screen name="SettingsBackground" component={SettingsBackgroundScreen} options={{ title: "Background & Notifications" }} />
         <Stack.Screen name="SettingsRunner" component={SettingsRunnerScreen} options={{ title: "Remote Runner" }} />
+        <Stack.Screen name="SettingsExperimental" component={SettingsExperimentalScreen} options={{ title: "Experimental" }} />
         <Stack.Screen name="Providers" component={ProvidersScreen} options={{ title: "Providers" }} />
         <Stack.Screen name="ProviderForm" component={ProviderFormScreen} options={{ title: "Provider Setup" }} />
         <Stack.Screen name="About" component={AboutScreen} options={{ title: "About" }} />
