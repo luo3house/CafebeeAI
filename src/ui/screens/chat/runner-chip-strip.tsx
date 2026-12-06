@@ -13,8 +13,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react"
 import { ScrollView, StyleSheet, View } from "react-native"
 import { useFocusEffect } from "@react-navigation/native"
-import { IconButton } from "react-native-paper"
+import { IconButton, Text, useTheme } from "react-native-paper"
 import { subscribe } from "valtio"
+import { fs } from "../../../app/app.ui.theme"
 import { chatSessions, getEntry } from "../../../state/chat"
 import { liveBinding, runnerflow, summarizeRunnerRefs, type RunnerRefSummaryItem } from "../../../state/runnerflow"
 import { settings } from "../../../state/settings"
@@ -34,6 +35,7 @@ export interface RunnerChipStripProps {
 }
 
 export function RunnerChipStrip({ projectId, convId, onOpenExec, onOpenSummary }: RunnerChipStripProps) {
+  const theme = useTheme()
   const [items, setItems] = useState<RunnerRefSummaryItem[]>([])
   const [visible, setVisible] = useState(false)
 
@@ -94,6 +96,10 @@ export function RunnerChipStrip({ projectId, convId, onOpenExec, onOpenSummary }
 
   return (
     <View style={styles.wrap}>
+      {/* Fixed label OUTSIDE the ScrollView: it must not scroll away with the chips */}
+      <Text style={[styles.title, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 11) }]} numberOfLines={1}>
+        Active Runners
+      </Text>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -117,6 +123,7 @@ export function RunnerChipStrip({ projectId, convId, onOpenExec, onOpenSummary }
 
 const styles = StyleSheet.create({
   wrap: { flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingTop: 2, paddingBottom: 2 },
+  title: { marginRight: 8, fontWeight: "600" },
   scroll: { flex: 1 },
   row: { gap: 6, paddingVertical: 2 },
   gear: { margin: 0 },

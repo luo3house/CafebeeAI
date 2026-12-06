@@ -247,6 +247,37 @@ export async function runnerHealth(
   }
 }
 
+/**
+ * Liveness probe with a hard 5s cap - the shared "is this runner active right now" check (rule 40). A dead LAN IP
+ * would otherwise hold the caller for the 30s connect timeout, and the underlying request is cancelled outright on
+ * timeout (runnerRequest maps signal abort to the native Call.cancel, no dangling socket). Used only on the
+ * model-facing listing paths (`list_runners`, and the failure messages that must name reachable candidates).
+ */
+export const RUNNER_PROBE_TIMEOUT_MS = 5000
+
+export async function probeRunnerHealth(
+  runner: RunnerRecord,
+  signal?: AbortSignal
+): Promise<RunnerResult<RunnerHealth>> {
+  const ac = new AbortController()
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    ac.abort()
+  }, RUNNER_PROBE_TIMEOUT_MS)
+  const onAbort = () => ac.abort()
+  signal?.addEventListener("abort", onAbort, { once: true })
+  try {
+    const health = await runnerHealth(runner, undefined, ac.signal)
+    return timedOut ? { ok: false, code: "net_unreachable", error: "probe timed out after 5s" } : health
+  } catch {
+    return { ok: false, code: "net_unreachable", error: timedOut ? "probe timed out after 5s" : "Unreachable" }
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener("abort", onAbort)
+  }
+}
+
 /** Bearer token for this endpoint, read from EncryptedStorage per call (rule 29: never cached in a module). */
 function kRunnerRegistryToken(runnerId: string): Promise<string | null> {
   return kRunnerRegistry().tokenOf(runnerId)

@@ -24,6 +24,7 @@ import { kRunnerRegistry, type RunnerRecord } from "../core/runners"
 import {
   dropRunnerStaging,
   packProjectPath,
+  probeRunnerHealth,
   runnerCreateEnv,
   runnerDownloadZip,
   runnerExec,
@@ -89,11 +90,24 @@ export interface ResolveRunnerResult {
 }
 
 /**
- * Registry id -> runner, app-side. Exact id first, then a unique prefix (a model copying a 32-character id
- * occasionally truncates one); an empty id means "the only configured runner". Ambiguity is reported, never guessed.
- * There is no tag routing any more: tags are descriptive metadata the model reads and judges for itself.
+ * The single "nothing is reachable" line (rule 40): every model-facing failure path collapses to it when zero
+ * runners answer health - names and counts are deliberately absent (a dead machine is never a candidate).
  */
-export function resolveRunner(runnerId: string): ResolveRunnerResult {
+export const NO_ACTIVE_RUNNER_ERROR =
+  "No active runner is reachable right now. Check that the runner machine is running and reachable, then retry."
+
+const MISSING_RUNNER_ID_ERROR = "Missing required argument: runner_id. Call list_runners, then pass runner_id."
+
+/**
+ * Registry id -> runner, app-side. Exact id first, then a unique prefix (a model copying a 32-character id
+ * occasionally truncates one); a missing/empty id is a HARD error - `runner_id` is required on every runner_* tool
+ * and there is no "the only one" fallback. Ambiguity is reported, never guessed. There is no tag routing any more:
+ * tags are descriptive metadata the model reads and judges for itself.
+ *
+ * Failure messages name REACHABLE candidates only (rule 40): matching stays health-blind and synchronous, and only
+ * the error path probes liveness (5s cap per runner, parallel) so an inactive machine never appears as a choice.
+ */
+export async function resolveRunner(runnerId: string, signal?: AbortSignal): Promise<ResolveRunnerResult> {
   const registry = kRunnerRegistry()
   if (!registry.isUsable()) {
     return {
@@ -103,8 +117,36 @@ export function resolveRunner(runnerId: string): ResolveRunnerResult {
     }
   }
   const found = registry.resolve(runnerId)
-  if (!found.ok) return { ok: false, code: "runner_missing", error: found.error }
-  return { ok: true, runner: found.runner }
+  if (found.ok) return { ok: true, runner: found.runner }
+
+  const probes = await Promise.all(
+    registry.list().map(async (item) => ({ item, health: await probeRunnerHealth(item, signal) }))
+  )
+  const active = probes.filter((p) => p.health.ok).map((p) => p.item)
+  if (!active.length) return { ok: false, code: "net_unreachable", error: NO_ACTIVE_RUNNER_ERROR }
+
+  const names = (rs: RunnerRecord[]) => rs.map((r) => `${r.name} (${r.id})`).join(", ")
+  if (found.reason === "missing_id") {
+    return { ok: false, code: "bad_request", error: MISSING_RUNNER_ID_ERROR }
+  }
+  if (found.reason === "unknown_id") {
+    return {
+      ok: false,
+      code: "runner_missing",
+      error: `Unknown runner id "${found.needle}". Call list_runners for the current list. Active runners: ${names(active)}`,
+    }
+  }
+  // Ambiguous: only the PREFIX matches are candidates, and only the reachable ones are named.
+  const matchIds = new Set(found.candidates.map((r) => r.id))
+  const matchingActive = active.filter((r) => matchIds.has(r.id))
+  return {
+    ok: false,
+    code: "runner_missing",
+    error:
+      `runner_id "${found.needle}" is ambiguous. Reachable candidates: ` +
+      `${matchingActive.length ? names(matchingActive) : "none"} ` +
+      `(${matchingActive.length} of ${found.candidates.length} matching runners are reachable)`,
+  }
 }
 
 /* ------------------------------------------------------------------ env lifecycle */

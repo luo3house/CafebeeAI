@@ -41,11 +41,19 @@ import { requestEval } from "../state/evalflow"
 import { requestForm } from "../state/formflow"
 import { EVAL_LIMITS } from "./eval-doc"
 import { FORM_LIMITS, formatBytes, hasFileInputTag, utf8ByteLength } from "./form-doc"
-import { kRunnerRegistry, type RunnerRecord } from "../core/runners"
-import { dropRunnerStaging, runnerHealth, stageRunnerDir } from "../core/runner-client"
+import { kRunnerRegistry } from "../core/runners"
+import { dropRunnerStaging, probeRunnerHealth, stageRunnerDir } from "../core/runner-client"
 import { commitDownload, planDownload } from "../core/runner-extract"
 import { RUNNER_LIMITS, tailOutput } from "../core/runner-protocol"
-import { liveBinding, prepareUpload, resolveRunner, runDownload, runExec, runUpload } from "../state/runnerflow"
+import {
+  NO_ACTIVE_RUNNER_ERROR,
+  liveBinding,
+  prepareUpload,
+  resolveRunner,
+  runDownload,
+  runExec,
+  runUpload,
+} from "../state/runnerflow"
 import { settings } from "../state/settings"
 
 export const MAX_READ_BYTES = 64 * 1024
@@ -756,7 +764,7 @@ export function buildTools(projectId: string): ToolDef[] {
         "endpoint. Tags are descriptive only: nothing is routed automatically, the choice is yours. " +
         "Each configured runner is probed in parallel (5s cap per probe) and only runners answering their health " +
         "endpoint are listed; unreachable runners are omitted. When every configured runner is unreachable the " +
-        "result is an explicit error naming each one - an empty list never means \"nothing configured\".",
+        "result is a single explicit no-active-runner error (no name list) - an empty list never means \"nothing configured\".",
       parameters: { type: "object", properties: {} },
       execute: async (_args, ctx) => {
         if (!settings.runnerEnabled) {
@@ -766,43 +774,17 @@ export function buildTools(projectId: string): ToolDef[] {
         if (!items.length) {
           return { ok: false, error: "No runner is configured. Add one in Settings > Remote Runner > Runner Management." }
         }
-        // Health-filtered list (the "list active runners" semantics): each probe is capped at 5s - a dead LAN IP
-        // would otherwise hold the tool for the 30s connect timeout - and the underlying request is cancelled
-        // outright on timeout (runnerRequest maps signal abort to the native Call.cancel, no dangling socket).
-        const PROBE_TIMEOUT_MS = 5000
-        const probeOne = async (item: RunnerRecord) => {
-          const ac = new AbortController()
-          let timedOut = false
-          const timer = setTimeout(() => {
-            timedOut = true
-            ac.abort()
-          }, PROBE_TIMEOUT_MS)
-          const onTurnAbort = () => ac.abort()
-          ctx.signal?.addEventListener("abort", onTurnAbort, { once: true })
-          try {
-            const health = await runnerHealth(item, undefined, ac.signal)
-            return timedOut ? ({ ok: false, error: "probe timed out after 5s" } as const) : health
-          } catch {
-            return { ok: false, error: timedOut ? "probe timed out after 5s" : "Unreachable" } as const
-          } finally {
-            clearTimeout(timer)
-            ctx.signal?.removeEventListener("abort", onTurnAbort)
-          }
-        }
-        const probes = await Promise.all(items.map(async (item) => ({ item, health: await probeOne(item) })))
+        // Health-filtered list (the "list active runners" semantics): the shared probe caps each runner at 5s and
+        // cancels the request outright on timeout (no dangling socket).
+        const probes = await Promise.all(
+          items.map(async (item) => ({ item, health: await probeRunnerHealth(item, ctx.signal) }))
+        )
         const active = probes.filter((p) => p.health.ok)
         if (!active.length) {
-          // Zero active: never an empty list (the model would misreport "nothing configured"). Name each
-          // configured-but-unreachable runner so the user hears "the machine is offline", not "you have no runner".
-          const summary = probes
-            .map((p) => `${p.item.name} - ${p.health.ok ? "Unreachable" : (p.health.error ?? "Unreachable")}`)
-            .join("; ")
-          return {
-            ok: false,
-            error:
-              `No active runner right now (${items.length} configured but unreachable): ${summary}. ` +
-              "Check that the runner machine is running and reachable, then retry.",
-          }
+          // Zero active: never an empty list (the model would misreport "nothing configured"), and never a name
+          // list either (rule 40: inactive runners are never candidates) - one shared line that says the machine
+          // is unreachable, not "you have no runner".
+          return { ok: false, error: NO_ACTIVE_RUNNER_ERROR }
         }
         const runners = active.map(({ item, health }) => {
           const h = health.ok ? health.value : undefined
@@ -837,9 +819,9 @@ export function buildTools(projectId: string): ToolDef[] {
         properties: {
           project_path: { type: "string", description: "Project-relative file or directory to upload (e.g. `.` or `src`)" },
           runner_path: { type: "string", description: "Destination directory inside the runner workspace (e.g. `.` or `app`)" },
-          runner_id: { type: "string", description: "Registry id from list_runners. Omit only when exactly one runner is configured." },
+          runner_id: { type: "string", description: "Registry id from list_runners (required on every call)." },
         },
-        required: ["project_path"],
+        required: ["project_path", "runner_id"],
       },
       execute: async (args, ctx) => {
         if (!settings.runnerEnabled) {
@@ -849,7 +831,7 @@ export function buildTools(projectId: string): ToolDef[] {
         const runnerPath = asString(args.runner_path).trim() || "."
         const runnerId = asString(args.runner_id).trim()
 
-        const resolved = resolveRunner(runnerId)
+        const resolved = await resolveRunner(runnerId, ctx.signal)
         if (!resolved.ok || !resolved.runner) return { ok: false, error: resolved.error }
         const runner = resolved.runner
 
@@ -931,9 +913,9 @@ export function buildTools(projectId: string): ToolDef[] {
         properties: {
           cmd: { type: "string", description: "Shell command to run, e.g. `npm run build` (executed through `/bin/sh -c`)" },
           timeout_s: { type: "integer", description: "Timeout in seconds (clamped to 10-1800, default 300)" },
-          runner_id: { type: "string", description: "Registry id from list_runners. Omit only when exactly one runner is configured." },
+          runner_id: { type: "string", description: "Registry id from list_runners (required on every call)." },
         },
-        required: ["cmd"],
+        required: ["cmd", "runner_id"],
       },
       execute: async (args, ctx) => {
         if (!settings.runnerEnabled) {
@@ -945,7 +927,7 @@ export function buildTools(projectId: string): ToolDef[] {
         const timeoutMs = timeoutSec ? timeoutSec * 1000 : RUNNER_LIMITS.execDefaultMs
         const runnerId = asString(args.runner_id).trim()
 
-        const resolved = resolveRunner(runnerId)
+        const resolved = await resolveRunner(runnerId, ctx.signal)
         if (!resolved.ok || !resolved.runner) return { ok: false, error: resolved.error }
         const runner = resolved.runner
 
@@ -987,9 +969,9 @@ export function buildTools(projectId: string): ToolDef[] {
         properties: {
           runner_path: { type: "string", description: "File or directory inside the runner workspace (e.g. `dist`)" },
           project_dir: { type: "string", description: "Project-relative destination directory (omit for the Project root)" },
-          runner_id: { type: "string", description: "Registry id from list_runners. Omit only when exactly one runner is configured." },
+          runner_id: { type: "string", description: "Registry id from list_runners (required on every call)." },
         },
-        required: ["runner_path"],
+        required: ["runner_path", "runner_id"],
       },
       execute: async (args, ctx) => {
         if (!settings.runnerEnabled) {
@@ -1000,7 +982,7 @@ export function buildTools(projectId: string): ToolDef[] {
         const projectDir = asString(args.project_dir).trim()
         const runnerId = asString(args.runner_id).trim()
 
-        const resolved = resolveRunner(runnerId)
+        const resolved = await resolveRunner(runnerId, ctx.signal)
         if (!resolved.ok || !resolved.runner) return { ok: false, error: resolved.error }
         const runner = resolved.runner
 
