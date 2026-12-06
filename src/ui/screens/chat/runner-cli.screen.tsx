@@ -80,12 +80,15 @@ function exitLabel(row: CliRow): string {
 
 /**
  * FlashList `inverted` mirrors the whole list on the X axis (Android scaleX:-1), which drags the scrollbar to the
- * left - so the ScrollView gets a second scaleX:-1 and each cell an equal counter-mirror (exactly the chat page's
- * message-list workaround). MUST stay a module-level constant: an inline function changes the component type per
- * render and rebuilds the ScrollView.
+ * left - so the ScrollView gets a second scaleX:-1 and each cell an equal counter-mirror. Verbatim copy of
+ * `message-list.tsx`: `mirrorTransformStyle` is a module-level constant and the component REPLACES `props.style`
+ * (merging it, as an earlier version of this file did, is what differed from the chat list). The component must
+ * stay module-level - an inline function changes the component type per render and rebuilds the ScrollView.
  */
-function ModuleScroll(props: ScrollViewProps) {
-  return <ScrollView {...props} style={[props.style, styles.flipX]} />
+const mirrorTransformStyle = { transform: [{ scaleX: -1 }] }
+
+function MirroredScrollComponent(props: ScrollViewProps) {
+  return <ScrollView {...props} style={mirrorTransformStyle} />
 }
 
 export function RunnerCliScreen({ route }: { route: any }) {
@@ -246,14 +249,16 @@ export function RunnerCliScreen({ route }: { route: any }) {
           </View>
         </AppPressable>
 
-        {/* Chat-style response footer (rule 12 shape): gear + small status text; the WHOLE row opens the menu
-            (the gear is a plain Icon - an IconButton inside the AppPressable would be a nested pressable) */}
+        {/* Chat-style response footer (rule 12 shape): gear + small status text. Verbatim from message-bubble:
+            no `alignSelf` on the anchor (the outer View stretches to the row, so the WHOLE row is the tap area,
+            not just the gear+label glyphs); the gear is a plain Icon - an IconButton inside the AppPressable
+            would be a nested pressable. */}
         <Menu
           visible={menuFor === item.id}
           onDismiss={() => setMenuFor(null)}
           anchor={
             <AppPressable style={styles.footerTouch} hoverOpacity={0.6} onPress={() => setMenuFor(item.id)}>
-              <View style={[styles.inlineRow, styles.footerRow]}>
+              <View style={[styles.inlineRow, styles.footer]}>
                 <Icon source="cog-outline" size={14} color={theme.colors.onSurfaceVariant} />
                 <Text style={{ color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 11) }}>{exitLabel(item)}</Text>
               </View>
@@ -320,7 +325,7 @@ export function RunnerCliScreen({ route }: { route: any }) {
           inverted
           keyExtractor={(item) => item.id}
           renderItem={renderItem}
-          renderScrollComponent={ModuleScroll}
+          renderScrollComponent={MirroredScrollComponent}
           contentContainerStyle={styles.rowsWrap}
         />
       </View>
@@ -335,6 +340,13 @@ export function RunnerCliScreen({ route }: { route: any }) {
               onChangeText={setInput}
               placeholder="Type a command…"
               placeholderTextColor={theme.colors.onSurfaceVariant}
+              // A command line is NOT prose: RN's Android default is autoCapitalize="sentences", which turns
+              // `git status` into `Git status` and breaks the command outright. The chat input legitimately relies
+              // on that default; this field must opt out of it exactly like every other code-entry field in the
+              // repo (text-editor / git-clone / runner-form): no capitalization, no autocorrect, no spellcheck.
+              autoCapitalize="none"
+              autoCorrect={false}
+              spellCheck={false}
               style={[
                 styles.input,
                 { fontSize: inputFontSize, lineHeight: inputLineHeight, color: theme.colors.onSurface },
@@ -368,8 +380,7 @@ export function RunnerCliScreen({ route }: { route: any }) {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  flipX: { transform: [{ scaleX: -1 }] },
-  cellMirror: { transform: [{ scaleX: -1 }] },
+  cellMirror: mirrorTransformStyle,
   pressed: { opacity: 0.6 },
   statusRow: {
     flexDirection: "row",
@@ -391,10 +402,12 @@ const styles = StyleSheet.create({
   outTouch: { width: "100%" },
   outBlock: { alignSelf: "stretch", borderRadius: 4, padding: 8, gap: 4 },
   mono: { fontFamily: "monospace", includeFontPadding: false },
-  // Chat-style response footer (rule 12 shape): gear left of the small text; the whole row is the tap area
-  footerTouch: { alignSelf: "flex-start", paddingVertical: 2 },
+  // Chat-style response footer (rule 12 shape), copied from message-bubble.tsx: `footerTouch` carries ONLY the
+  // vertical touch padding - no `alignSelf`, so the outer View stretches across the row and the WHOLE row opens
+  // the menu (with alignSelf:"flex-start" only the gear+label glyphs were tappable). `footer` holds the top margin.
+  footer: { marginTop: 4, gap: 6 },
+  footerTouch: { paddingVertical: 2 },
   inlineRow: { flexDirection: "row", alignItems: "center", gap: 4 },
-  footerRow: { marginTop: 4, gap: 6 },
   inputWrap: { paddingHorizontal: 8, paddingTop: 6, paddingBottom: 6 },
   inputRow: { flexDirection: "row", alignItems: "flex-end", gap: 6 },
   field: { flex: 1, borderRadius: 4, overflow: "hidden" },
