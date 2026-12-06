@@ -58,6 +58,8 @@ import { consumeInitialNotificationTap, onNotificationTap, syncVisibleConversati
 import { openNotificationTarget } from "../../../state/notification-nav"
 import { SystemPromptPicker } from "./system-prompt-picker"
 import { SkillHintStrip } from "./skill-hint-strip"
+import { RunnerChipStrip } from "./runner-chip-strip"
+import type { RunnerRefSummaryItem } from "../../../state/runnerflow"
 import type { AppNavigation } from "../../../app/app.ui.navigator"
 
 type NavProps = { navigation: AppNavigation }
@@ -390,6 +392,23 @@ export function ChatScreen({ navigation }: NavProps) {
     if (projectId && convId) stopStreaming(projectId, convId)
   }
 
+  /** Runner strip (rule 42): chip tap = the live environment's CLI; a historical environment only gets guidance. */
+  const openRunnerExec = (item: RunnerRefSummaryItem) => {
+    if (!projectId || !convId) return
+    if (!item.live) {
+      showNotice(
+        "That environment is no longer this conversation's runner environment. Ask the model to use that runner again, then retry.",
+        { title: "Runner environment" }
+      )
+      return
+    }
+    navigation.navigate("RunnerCli", { projectId, convId })
+  }
+  const openRunnerSummary = () => {
+    if (!projectId || !convId) return
+    navigation.navigate("RunnerSummary", { projectId, convId })
+  }
+
   /** Stable callbacks: read fresh from the raw entry inside (never close over messages/snapshot), so MessageBubble memo holds */
   const callbacks = useMemo<MessageBubbleCallbacks>(
     () => ({
@@ -504,6 +523,13 @@ export function ChatScreen({ navigation }: NavProps) {
         humanWait={humanWait}
         callbacks={callbacks}
         listRef={listRef}
+      />
+
+      <RunnerChipStrip
+        projectId={projectId}
+        convId={convId}
+        onOpenExec={openRunnerExec}
+        onOpenSummary={openRunnerSummary}
       />
 
       <SkillHintStrip draftKey={boundSessionKey} onComplete={onCompleteSkill} />

@@ -45,7 +45,7 @@ import { kRunnerRegistry, type RunnerRecord } from "../core/runners"
 import { dropRunnerStaging, runnerHealth, stageRunnerDir } from "../core/runner-client"
 import { commitDownload, planDownload } from "../core/runner-extract"
 import { RUNNER_LIMITS, tailOutput } from "../core/runner-protocol"
-import { prepareUpload, resolveRunner, runDownload, runExec, runUpload } from "../state/runnerflow"
+import { liveBinding, prepareUpload, resolveRunner, runDownload, runExec, runUpload } from "../state/runnerflow"
 import { settings } from "../state/settings"
 
 export const MAX_READ_BYTES = 64 * 1024
@@ -892,8 +892,16 @@ export function buildTools(projectId: string): ToolDef[] {
           packed.files,
           ctx.signal
         )
+        // Display-only binding for the runner strip (rule 42): recorded on the tool part, stripped before the model
+        // sees the result. Attributed from the conversation's binding at settle time (this call just touched it).
+        const ref = liveBinding(projectId, ctx.convId)
         if (!result.ok) {
-          return { ok: false, error: result.error ?? "The upload failed", ...(result.cancelled ? { cancelled: true } : {}) }
+          return {
+            ok: false,
+            error: result.error ?? "The upload failed",
+            ...(result.cancelled ? { cancelled: true } : {}),
+            ...(ref ? { runnerRef: ref } : {}),
+          }
         }
         return {
           ok: true,
@@ -902,6 +910,7 @@ export function buildTools(projectId: string): ToolDef[] {
           files: result.files,
           bytes: result.bytes,
           ...(result.note ? { note: result.note } : {}),
+          ...(ref ? { runnerRef: ref } : {}),
         }
       },
     },
@@ -942,6 +951,8 @@ export function buildTools(projectId: string): ToolDef[] {
 
         // No approval: exec cannot touch the Project. It CAN disturb the host - the tool description says so.
         const result = await runExec(projectId, ctx.convId, runner, cmd, timeoutMs, () => {}, ctx.signal)
+        // Display-only binding for the runner strip (rule 42): on the part only, never in `result`.
+        const ref = liveBinding(projectId, ctx.convId)
         if (!result.ok) {
           return {
             ok: false,
@@ -949,6 +960,7 @@ export function buildTools(projectId: string): ToolDef[] {
             ...(result.cancelled ? { cancelled: true } : {}),
             ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
             ...(result.output ? { output: tailOutput(result.output) } : {}),
+            ...(ref ? { runnerRef: ref } : {}),
           }
         }
         return {
@@ -957,6 +969,7 @@ export function buildTools(projectId: string): ToolDef[] {
           exitCode: result.exitCode ?? 0,
           output: tailOutput(result.output ?? ""),
           ...(result.note ? { note: result.note } : {}),
+          ...(ref ? { runnerRef: ref } : {}),
         }
       },
     },
@@ -992,11 +1005,14 @@ export function buildTools(projectId: string): ToolDef[] {
         const runner = resolved.runner
 
         const fetched = await runDownload(projectId, ctx.convId, runner, runnerPath, ctx.signal)
+        // Display-only binding for the runner strip (rule 42): on the part only, never in `result`.
+        const ref = liveBinding(projectId, ctx.convId)
         if (!fetched.ok || !fetched.zipPath) {
           return {
             ok: false,
             error: fetched.error ?? "The download failed",
             ...(fetched.cancelled ? { cancelled: true } : {}),
+            ...(ref ? { runnerRef: ref } : {}),
           }
         }
 
@@ -1025,7 +1041,12 @@ export function buildTools(projectId: string): ToolDef[] {
         })
         if (!approved) {
           await dropRunnerStaging(stagingDir)
-          return { ok: false, rejected: true, error: "The user rejected this write request" }
+          return {
+            ok: false,
+            rejected: true,
+            error: "The user rejected this write request",
+            ...(ref ? { runnerRef: ref } : {}),
+          }
         }
 
         try {
@@ -1036,9 +1057,14 @@ export function buildTools(projectId: string): ToolDef[] {
             files: written.written,
             bytes: written.bytes,
             ...(fetched.note ? { note: fetched.note } : {}),
+            ...(ref ? { runnerRef: ref } : {}),
           }
         } catch (err: any) {
-          return { ok: false, error: `Could not write the downloaded files: ${String(err?.message ?? err)}` }
+          return {
+            ok: false,
+            error: `Could not write the downloaded files: ${String(err?.message ?? err)}`,
+            ...(ref ? { runnerRef: ref } : {}),
+          }
         } finally {
           await dropRunnerStaging(stagingDir)
         }

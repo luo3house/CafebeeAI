@@ -19,6 +19,7 @@
  * prescript to re-run, rebuilding an environment is cheap.
  */
 import { proxy } from "valtio"
+import type { ChatMessage, RunnerRef } from "../core/chats"
 import { kRunnerRegistry, type RunnerRecord } from "../core/runners"
 import {
   dropRunnerStaging,
@@ -402,4 +403,109 @@ export function releaseForProject(projectId: string): void {
 /** Default exec timeout when the model omits one (clamped again by the client and by the runner). */
 export function defaultExecTimeoutMs(): number {
   return RUNNER_LIMITS.execDefaultMs
+}
+
+/* ------------------------------------------------------------------ user exec + runner strip (rule 42) */
+
+/** The conversation's LIVE environment right now (created by a model tool call, not yet released or replaced). */
+export function liveBinding(projectId: string, convId: string): RunnerRef | null {
+  const entry = envs.get(keyOf(projectId, convId))
+  return entry ? { runnerId: entry.runnerId, envId: entry.envId } : null
+}
+
+/**
+ * The USER's own exec (rule 42): a command the human typed on the Runner CLI page, run against the conversation's
+ * ALREADY EXISTING environment. The command body never enters the model's context and its output never becomes a
+ * message - it stays on that page only.
+ *
+ * Deliberately no app-side queue and no ensureEnv: the runner serializes exec per environment on its own (waiting
+ * behind a running build is normal), and an auto-created empty workspace would run a release against nothing. An
+ * environment reaped mid-use is NOT self-healed either - the replay would restore the uploaded sources but never the
+ * dependencies the model installed with exec - so the honest answer is "set the environment up again".
+ */
+export function runUserExec(
+  projectId: string,
+  convId: string,
+  cmd: string,
+  timeoutMs: number,
+  onOutput: (text: string) => void,
+  signal?: AbortSignal
+): Promise<RunnerExecOutcome> {
+  const entry = envs.get(keyOf(projectId, convId))
+  if (!entry) {
+    return Promise.resolve({
+      ok: false,
+      code: "env_gone",
+      error:
+        "No runner environment exists for this conversation yet. Ask the model to set one up first (upload the " +
+        "sources and install whatever the build needs), then run your command again.",
+    })
+  }
+  const runner = kRunnerRegistry().get(entry.runnerId)
+  if (!runner) {
+    return Promise.resolve({
+      ok: false,
+      code: "runner_missing",
+      error: "runner_missing: The runner this environment belongs to is no longer in the registry.",
+    })
+  }
+  return runnerExec(runner, entry.envId, cmd, timeoutMs, onOutput, signal).then((result) => {
+    if (!result.ok && result.code === "env_gone") {
+      return {
+        ok: false,
+        code: "env_gone",
+        cancelled: result.cancelled,
+        error: "env_gone: The runner environment expired. Ask the model to set the environment up again, then retry.",
+      }
+    }
+    return {
+      ok: result.ok,
+      error: result.error,
+      code: result.code,
+      cancelled: result.cancelled,
+      exitCode: result.value?.exitCode,
+      output: result.value?.output,
+    }
+  })
+}
+
+/** One (runner, environment) pair the conversation has touched - the runner strip chips and the summary list. */
+export interface RunnerRefSummaryItem {
+  runnerId: string
+  envId: string
+  /** Most recent association (message createdAt); 0 = known only from the live binding */
+  lastAt: number
+  /** This is the conversation's live environment right now */
+  live: boolean
+}
+
+/**
+ * Conversation -> involved runner environments (rule 42): scans the persisted tool parts for their display-only
+ * `runnerRef` and unions the live binding, so the current environment always has a chip even when every record
+ * predates the field (old conversations contribute nothing - graceful, not a hole). Keyed by (runnerId, envId),
+ * newest association first, the live one pinned to the top.
+ */
+export function summarizeRunnerRefs(messages: ChatMessage[], live: RunnerRef | null): RunnerRefSummaryItem[] {
+  const map = new Map<string, RunnerRefSummaryItem>()
+  for (const msg of messages) {
+    const parts = Array.isArray(msg.parts) ? msg.parts : []
+    for (const part of parts) {
+      if (part.type !== "tool_call") continue
+      const ref = part.runnerRef
+      if (!ref || typeof ref.runnerId !== "string" || typeof ref.envId !== "string" || !ref.envId) continue
+      const key = `${ref.runnerId}:${ref.envId}`
+      const at = typeof msg.createdAt === "number" ? msg.createdAt : 0
+      const found = map.get(key)
+      if (found) found.lastAt = Math.max(found.lastAt, at)
+      else map.set(key, { runnerId: ref.runnerId, envId: ref.envId, lastAt: at, live: false })
+    }
+  }
+  const out = [...map.values()]
+  if (live) {
+    const found = map.get(`${live.runnerId}:${live.envId}`)
+    if (found) found.live = true
+    else out.unshift({ runnerId: live.runnerId, envId: live.envId, lastAt: 0, live: true })
+  }
+  out.sort((a, b) => (a.live === b.live ? b.lastAt - a.lastAt : a.live ? -1 : 1))
+  return out
 }

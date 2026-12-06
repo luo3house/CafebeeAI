@@ -29,6 +29,17 @@ export type ToolCallKind =
   | "runner_upload"
   | "runner_exec"
   | "runner_download"
+/**
+ * Display-only binding of a runner_* tool call to the remote environment it touched (rule 42). Written app-side at
+ * result landing (`llm/chat.ts` removes it from the payload first) and read by the conversation's runner strip and
+ * ToolDetail. It is never part of `result`, so the model never sees environment ids (rule 40 keeps those out of the
+ * model's hands) and `toWireMessages` - which picks explicit fields - cannot leak it either.
+ */
+export interface RunnerRef {
+  runnerId: string
+  envId: string
+}
+
 export type MessagePartToolCall = {
   type: "tool_call"
   id: string
@@ -37,6 +48,8 @@ export type MessagePartToolCall = {
   result?: string
   status?: "running" | "ok" | "error" | "rejected"
   error?: string
+  /** Present on runner_upload / runner_exec / runner_download records (see RunnerRef) */
+  runnerRef?: RunnerRef
 }
 export type MessagePart = MessagePartText | MessagePartAttachment | MessagePartReasoning | MessagePartToolCall
 

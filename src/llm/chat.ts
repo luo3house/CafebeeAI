@@ -18,7 +18,7 @@ import { kSkillStore, expandSkillsAtSend } from "../core/skills"
 import { loadConfig } from "../core/config"
 import { setProjectPreference, projectRoot } from "../core/projects"
 import { joinPath, readText, statOf } from "../core/fs"
-import type { ChatMessage, MessagePartToolCall } from "../core/chats"
+import type { ChatMessage, MessagePartToolCall, RunnerRef } from "../core/chats"
 import {
   streamChatCompletion,
   postJSON,
@@ -570,7 +570,15 @@ export async function runAssistantTurn(
               flushUI()
               return "stopped"
             }
-            const value = raced as { ok?: boolean; rejected?: boolean; error?: string }
+            const value = raced as { ok?: boolean; rejected?: boolean; error?: string; runnerRef?: RunnerRef }
+            // Display-only binding (rule 42): the resolved (runnerId, envId) is recorded on the PART for the
+            // conversation's runner strip / ToolDetail and removed from the payload first - the model never sees
+            // environment ids (rule 40) and `result` stays exactly the JSON the tool built.
+            const runnerRef = value?.runnerRef
+            if (runnerRef) {
+              part.runnerRef = runnerRef
+              delete value.runnerRef
+            }
             if (value.ok === false) {
               part.status = value.rejected ? "rejected" : "error"
               part.error = value.error ?? "Tool execution failed"

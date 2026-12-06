@@ -44,6 +44,8 @@ import { SkillHubScreen } from "../ui/screens/settings/skill-hub.screen"
 import { RunnersScreen } from "../ui/screens/settings/runners.screen"
 import { RunnerFormScreen } from "../ui/screens/settings/runner-form.screen"
 import { RunnerCaScreen } from "../ui/screens/settings/runner-ca.screen"
+import { RunnerSummaryScreen } from "../ui/screens/chat/runner-summary.screen"
+import { RunnerCliScreen } from "../ui/screens/chat/runner-cli.screen"
 import { DebugScreen } from "../ui/screens/debug/debug.screen"
 import { GitControlScreen } from "../ui/screens/git/git-control.screen"
 import { GitRemoteScreen } from "../ui/screens/git/git-remote.screen"
@@ -89,6 +91,8 @@ export type RootStackParamList = {
   Runners: undefined
   RunnerForm: { runnerId?: string } | undefined
   RunnerCa: undefined
+  RunnerSummary: { projectId: string; convId: string }
+  RunnerCli: { projectId: string; convId: string }
   Debug: undefined
   GitControl: { projectId: string }
   GitRemote: { projectId: string }
@@ -211,6 +215,8 @@ export function RootNavigator() {
         <Stack.Screen name="Runners" component={RunnersScreen} options={{ title: "Runner Management" }} />
         <Stack.Screen name="RunnerForm" component={RunnerFormScreen} options={{ title: "Runner" }} />
         <Stack.Screen name="RunnerCa" component={RunnerCaScreen} options={{ title: "Runner CA" }} />
+        <Stack.Screen name="RunnerSummary" component={RunnerSummaryScreen} options={{ title: "Runner Summary" }} />
+        <Stack.Screen name="RunnerCli" component={RunnerCliScreen} options={{ title: "Runner CLI" }} />
         <Stack.Screen name="Debug" component={DebugScreen} options={{ title: "Debug" }} />
         <Stack.Screen name="GitControl" component={GitControlScreen} options={{ title: "Git" }} />
         <Stack.Screen name="GitRemote" component={GitRemoteScreen} options={{ title: "Remote" }} />
