@@ -16,7 +16,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useFocusEffect } from "@react-navigation/native"
 import { useSnapshot } from "valtio"
 import { runtime } from "../../../state/runtime"
-import { chatSessions, sessionKey, bindConversation, updateConversationMeta, releaseConversation } from "../../../state/chat"
+import { chatSessions, sessionKey, bindConversation, ensureLandingConversationId, updateConversationMeta, releaseConversation } from "../../../state/chat"
 import { kChatStore, type ConversationBrief, type ChatMessage } from "../../../core/chats"
 import { loadProjectUiStates, type ConversationUiState } from "../../../core/ui-state"
 import { toolflow } from "../../../state/toolflow"
@@ -136,8 +136,8 @@ export function ConversationsScreen({ navigation }: Props) {
       if (list.length) {
         await bindConversation(pid, list[0].conversation.id, { markRead: false })
       } else {
-        const conv = await kChatStore().create(pid)
-        await bindConversation(pid, conv.id, { markRead: false })
+        // same single-flight as the chat landing: delete-fallback racing a landing pass = one conversation, never two
+        await bindConversation(pid, await ensureLandingConversationId(pid), { markRead: false })
       }
     }
     await refresh()

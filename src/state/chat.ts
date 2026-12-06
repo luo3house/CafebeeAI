@@ -300,6 +300,28 @@ export async function ensureEntry(projectId: string, convId: string): Promise<Se
 }
 
 /**
+ * Auto-landing "the project has no conversation yet" creation, single-flighted per project.
+ * The landing effect re-fires on its own binding write and the delete-fallback path can race it;
+ * without this gate two interleaved passes both observe an empty chat list and both create an empty
+ * conversation. Concurrent callers share ONE `create()` and receive the same id (rule: a fresh
+ * project always lands on exactly one empty conversation).
+ */
+const landingCreates = new Map<string, Promise<string>>()
+
+export function ensureLandingConversationId(projectId: string): Promise<string> {
+  const inflight = landingCreates.get(projectId)
+  if (inflight) return inflight
+  const run = kChatStore()
+    .create(projectId)
+    .then((c) => c.id)
+    .finally(() => {
+      if (landingCreates.get(projectId) === run) landingCreates.delete(projectId)
+    })
+  landingCreates.set(projectId, run)
+  return run
+}
+
+/**
  * Bind a conversation: switch to (projectId, convId) and load the entry.
  * markRead=true is only for **explicit user entry** (tapping a list row / header switch / entering after create / sending);
  * automatic programmatic binding (project-switch landing, cold-start landing, post-deletion fallback) passes false — never swallow badges (prefer a false positive to a false negative).

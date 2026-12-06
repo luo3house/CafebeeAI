@@ -23,7 +23,7 @@ import { DrawerActions } from "@react-navigation/native"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useSnapshot } from "valtio"
 import { runtime } from "../../../state/runtime"
-import { chatSessions, sessionKey, getEntry, bindConversation, setDraft, updateConversationMeta, persistNow } from "../../../state/chat"
+import { chatSessions, sessionKey, getEntry, bindConversation, ensureLandingConversationId, setDraft, updateConversationMeta, persistNow } from "../../../state/chat"
 import { kChatStore, type ChatMessage } from "../../../core/chats"
 import { kProviderRegistry } from "../../../core/providers"
 import { loadConfig } from "../../../core/config"
@@ -158,8 +158,8 @@ export function ChatScreen({ navigation }: NavProps) {
       let target = runtime.currentConversationId
       if (!target || !briefs.some((b) => b.conversation.id === target)) {
         if (!briefs.length) {
-          const created = await kChatStore().create(pid)
-          target = created.id
+          // single-flighted per project: overlapping landing passes must never create two empty conversations
+          target = await ensureLandingConversationId(pid)
         } else {
           target = briefs[0].conversation.id
         }
