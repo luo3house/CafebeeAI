@@ -526,8 +526,8 @@ export function ChatScreen({ navigation }: NavProps) {
       />
 
       <RunnerChipStrip
-        projectId={projectId}
-        convId={convId}
+        projectId={projectId ?? ""}
+        convId={convId ?? ""}
         onOpenExec={openRunnerExec}
         onOpenSummary={openRunnerSummary}
       />
