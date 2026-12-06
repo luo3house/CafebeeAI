@@ -43,6 +43,7 @@ import { dialogCompact } from "../../components/dialog-compact"
 import { DialogButton } from "../../components/dialog-button"
 import { AppDialog } from "../../components/app-dialog"
 import { ChatInputBar } from "./chat-input-bar"
+import { useScrollToLatest } from "../../use-scroll-to-latest"
 import { MessageList } from "./message-list"
 import { InputMorePanel, type InputMoreItem } from "./input-more-panel"
 import { StreamIndicator } from "./stream-indicator"
@@ -122,33 +123,9 @@ export function ChatScreen({ navigation }: NavProps) {
   )
 
   const listRef = useRef<FlashListRef<ChatMessage>>(null)
-  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  /** Scroll to the latest message (inverted + reversed data: index 0/offset 0 is the newest); wait one frame so the new data commits before scrolling, no animation. An immediate jump cancels any pending delayed jump */
-  const scrollToLatest = useCallback(() => {
-    if (scrollTimerRef.current) {
-      clearTimeout(scrollTimerRef.current)
-      scrollTimerRef.current = null
-    }
-    requestAnimationFrame(() => {
-      listRef.current?.scrollToOffset({ offset: 0, animated: false })
-    })
-  }, [])
-  /** For send/regenerate: debounce 500ms before pulling to latest — the user record and the AI placeholder bubble insert in quick succession, avoiding two abrupt list jumps at that moment */
-  const scrollToLatestDelayed = useCallback(() => {
-    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current)
-    scrollTimerRef.current = setTimeout(() => {
-      scrollTimerRef.current = null
-      requestAnimationFrame(() => {
-        listRef.current?.scrollToOffset({ offset: 0, animated: false })
-      })
-    }, 500)
-  }, [])
-  useEffect(
-    () => () => {
-      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current)
-    },
-    []
-  )
+  // Rule 24 scroll semantics (immediate jump on conversation switch, 500ms-debounced jump on send/regenerate,
+  // never on focus) live in the shared hook so the chat list and the Runner CLI transcript cannot drift apart.
+  const { scrollToLatest, scrollToLatestDelayed } = useScrollToLatest(listRef)
 
   const collapseMore = useCallback(() => setMoreVisible(false), [])
   const openConversationSwitcher = useCallback(() => {

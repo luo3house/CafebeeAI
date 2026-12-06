@@ -8,7 +8,8 @@
  * workaround (scrollbar back to the right, cells counter-mirrored), newest run at the bottom; each response carries
  * the chat-style footer (gear + small status text) whose whole row opens a Menu for per-response copy - the old
  * whole-transcript copy button is gone; the input bar replicates ChatInputBar's recipe (MD3 filled native multiline
- * auto-grow field + send/stop IconButton on the right).
+ * auto-grow field + send/stop IconButton on the right) plus [up]/[down] history buttons that overwrite the field
+ * with an earlier command (page-memory only).
  *
  * Lifecycle (rule 42): leaving the page (unmount) aborts the running command -> the connection drops -> the runner
  * kills the process group; pushing the copy viewer on top does NOT unmount this page (native-stack keeps it), and
@@ -23,11 +24,9 @@ import {
   Keyboard,
   KeyboardAvoidingView,
   Platform,
-  ScrollView,
   StyleSheet,
   TextInput,
   View,
-  type ScrollViewProps,
 } from "react-native"
 import type { FlashListRef } from "@shopify/flash-list"
 import { FlashList } from "@shopify/flash-list"
@@ -41,7 +40,9 @@ import { kRunnerRegistry } from "../../../core/runners"
 import { liveBinding, runnerflow, runUserExec } from "../../../state/runnerflow"
 import { showToast } from "../../../state/toast"
 import { AppPressable } from "../../components/app-pressable"
+import { mirrorTransformStyle, MirroredScrollComponent } from "../../components/mirrored-scroll"
 import { useKeyboardLift } from "../../use-keyboard-lift"
+import { useScrollToLatest } from "../../use-scroll-to-latest"
 
 interface CliRow {
   id: string
@@ -78,18 +79,8 @@ function exitLabel(row: CliRow): string {
   return `exit ${row.exitCode ?? 0}`
 }
 
-/**
- * FlashList `inverted` mirrors the whole list on the X axis (Android scaleX:-1), which drags the scrollbar to the
- * left - so the ScrollView gets a second scaleX:-1 and each cell an equal counter-mirror. Verbatim copy of
- * `message-list.tsx`: `mirrorTransformStyle` is a module-level constant and the component REPLACES `props.style`
- * (merging it, as an earlier version of this file did, is what differed from the chat list). The component must
- * stay module-level - an inline function changes the component type per render and rebuilds the ScrollView.
- */
-const mirrorTransformStyle = { transform: [{ scaleX: -1 }] }
-
-function MirroredScrollComponent(props: ScrollViewProps) {
-  return <ScrollView {...props} style={mirrorTransformStyle} />
-}
+/* FlashList inverted double-mirror workaround (scrollbar back to the right + per-cell counter-mirror) is the
+   shared `components/mirrored-scroll` module - the same one the chat message list uses. */
 
 export function RunnerCliScreen({ route }: { route: any }) {
   const theme = useTheme<MD3Theme>()
@@ -104,7 +95,10 @@ export function RunnerCliScreen({ route }: { route: any }) {
   const [input, setInput] = useState("")
   const [contentHeight, setContentHeight] = useState(0)
   const [menuFor, setMenuFor] = useState<string | null>(null)
+  /** Executed-history walk position into `rows[].cmd` (0 = oldest); null = live, i.e. not inside the history. */
+  const [histIndex, setHistIndex] = useState<number | null>(null)
   const listRef = useRef<FlashListRef<CliRow>>(null)
+  const { scrollToLatestDelayed } = useScrollToLatest(listRef)
 
   // runnerflow ticks this screen (bindings are published there); the pair itself is read raw at render.
   const flowSnap = useSnapshot(runnerflow)
@@ -139,6 +133,35 @@ export function RunnerCliScreen({ route }: { route: any }) {
     navigation.navigate("TextEditor", { label, initialText: text, readOnly: true })
   }
 
+  /**
+   * Executed-history walk ([up]/[down] beside the field): the source is this page's `rows[].cmd` in execution
+   * order (duplicates kept, failed/cancelled included) and it is PAGE-MEMORY only - a command line may carry
+   * secrets, so no history is ever persisted (same status as the transcript). The field is OVERWRITTEN outright:
+   * whatever was typed is discarded, there is no draft slot. Up stops at the oldest entry; Down past the newest
+   * clears the field; any manual edit or a send resets the walk to live.
+   */
+  const stepHistory = (dir: -1 | 1) => {
+    const cmds = rows.map((r) => r.cmd)
+    if (cmds.length === 0) return
+    if (dir === -1) {
+      const next = histIndex === null ? cmds.length - 1 : Math.max(0, histIndex - 1)
+      setHistIndex(next)
+      setInput(cmds[next])
+      setContentHeight(0)
+      return
+    }
+    if (histIndex === null) return
+    const next = histIndex + 1
+    if (next >= cmds.length) {
+      setHistIndex(null)
+      setInput("")
+      return
+    }
+    setHistIndex(next)
+    setInput(cmds[next])
+    setContentHeight(0)
+  }
+
   const run = async () => {
     const cmd = input.trim()
     if (!cmd || busy || !projectId || !convId) return
@@ -146,8 +169,11 @@ export function RunnerCliScreen({ route }: { route: any }) {
     const id = `c_${Date.now().toString(36)}`
     setInput("")
     setContentHeight(0)
+    setHistIndex(null)
     bufRef.current = { text: "", truncated: false }
     setRows((rs) => [...rs, { id, cmd, output: "", truncated: false, status: "running", selectionEnabled: true }])
+    // Chat parity: pull to the newest row after send (shared scrollToLatestDelayed).
+    scrollToLatestDelayed()
     const ac = new AbortController()
     runningRef.current = { id, ac }
 
@@ -333,11 +359,32 @@ export function RunnerCliScreen({ route }: { route: any }) {
       {/* Input bar = ChatInputBar recipe (rule 42): MD3 filled field + send/stop IconButton on the right */}
       <View style={[styles.inputWrap, { marginBottom: keyboardLift, paddingBottom: insets.bottom }]}>
         <View style={styles.inputRow}>
+          {/* Executed-history walk ([up]/[down]): overwrite the field with an earlier command, page-memory only */}
+          <View style={styles.side}>
+            <IconButton
+              icon="arrow-up"
+              size={22}
+              style={styles.iconBtn}
+              disabled={rows.length === 0}
+              onPress={() => stepHistory(-1)}
+            />
+            <IconButton
+              icon="arrow-down"
+              size={22}
+              style={styles.iconBtn}
+              disabled={rows.length === 0}
+              onPress={() => stepHistory(1)}
+            />
+          </View>
           <View style={[styles.field, { backgroundColor: theme.colors.surfaceVariant }]}>
             <TextInput
               multiline
               value={input}
-              onChangeText={setInput}
+              onChangeText={(t) => {
+                // Any manual edit leaves the history walk (next [up] starts from the newest entry again).
+                setHistIndex(null)
+                setInput(t)
+              }}
               placeholder="Type a command…"
               placeholderTextColor={theme.colors.onSurfaceVariant}
               // A command line is NOT prose: RN's Android default is autoCapitalize="sentences", which turns
@@ -394,11 +441,11 @@ const styles = StyleSheet.create({
   statusText: { fontWeight: "600" },
   statusHint: { marginTop: 2 },
   listWrap: { flex: 1 },
-  rowsWrap: { padding: 12, gap: 12 },
-  rowBlock: { width: "100%", gap: 6 },
+  rowsWrap: { paddingVertical: 8 },
+  rowBlock: { width: "100%", paddingHorizontal: 16, paddingVertical: 4, gap: 6 },
   // AppPressable sizing rule: the tap area is the CHILD, so the sized block lives here, not on the style frame.
   cmdTouch: { alignSelf: "flex-end", maxWidth: "82%" },
-  cmdBubble: { borderRadius: 8, paddingVertical: 6, paddingHorizontal: 10 },
+  cmdBubble: { borderRadius: 16, paddingVertical: 8, paddingHorizontal: 12 },
   outTouch: { width: "100%" },
   outBlock: { alignSelf: "stretch", borderRadius: 4, padding: 8, gap: 4 },
   mono: { fontFamily: "monospace", includeFontPadding: false },
@@ -408,8 +455,10 @@ const styles = StyleSheet.create({
   footer: { marginTop: 4, gap: 6 },
   footerTouch: { paddingVertical: 2 },
   inlineRow: { flexDirection: "row", alignItems: "center", gap: 4 },
-  inputWrap: { paddingHorizontal: 8, paddingTop: 6, paddingBottom: 6 },
-  inputRow: { flexDirection: "row", alignItems: "flex-end", gap: 6 },
+  inputWrap: { width: "100%" },
+  // Chat parity: vertical breathing belongs to the input row itself; inputWrap owns only insets.bottom +
+  // keyboardLift (the old `paddingBottom: 6` here was overwritten by the inline insets.bottom and vanished).
+  inputRow: { flexDirection: "row", alignItems: "flex-end", paddingHorizontal: 8, paddingTop: 6, paddingBottom: 6, gap: 6 },
   field: { flex: 1, borderRadius: 4, overflow: "hidden" },
   input: {
     paddingHorizontal: 10,

@@ -8,10 +8,11 @@
  * cells through context, so a flag flip repaints cells without rebuilding the renderItem function, and
  * unchanged cells skip via FlashList's ViewHolder memo (item reference comparison).
  * FlashList inverted is implemented via X-axis mirroring (scrollbar lands on the left): the ScrollView is
- * mirrored again and each cell content is counter-mirrored (styles.scrollMirror/cellMirror).
+ * mirrored again and each cell content is counter-mirrored - both live in the shared
+ * `components/mirrored-scroll` module (also used by the Runner CLI transcript list).
  */
 import React, { useCallback, useContext, useMemo } from "react"
-import { ScrollView, StyleSheet, Text, View, type ScrollViewProps } from "react-native"
+import { StyleSheet, Text, View } from "react-native"
 import { useTheme } from "react-native-paper"
 import { fs } from "../../../app/app.ui.theme"
 import { FlashList, type FlashListRef } from "@shopify/flash-list"
@@ -19,14 +20,8 @@ import { snapshot } from "valtio"
 import { chatSessions } from "../../../state/chat"
 import type { ChatMessage } from "../../../core/chats"
 import { MessageBubble, type MessageBubbleCallbacks } from "../../components/message-bubble"
+import { mirrorTransformStyle, MirroredScrollComponent } from "../../components/mirrored-scroll"
 import { useSnapshotCustom } from "../../use-snapshot-custom"
-
-const mirrorTransformStyle = { transform: [{ scaleX: -1 }] }
-
-/** X-axis mirrored inner ScrollView: pulls the scrollbar FlashList inverted mirrors to the left back to the right */
-function MirroredScrollComponent(props: ScrollViewProps) {
-  return <ScrollView {...props} style={mirrorTransformStyle} />
-}
 
 function ChatListEmpty() {
   const theme = useTheme()
