@@ -1,18 +1,23 @@
 /**
  * Runner CLI page (rule 42): the USER's own exec console on the conversation's live runner environment - the place
  * to run credential-bearing steps (host-defined shell functions like `release_xxx`) that must never travel through
- * the model. Chat-like layout (command = user bubble, output = tiled block + `exit N` line) but NOT chat data: the
- * transcript is page-memory only and never becomes a Conversation / message / export / backup artifact, because the
- * output may carry secrets. Row tap opens the shared TextEditor in readOnly mode for faithful selection/copy -
- * markdown rendering would mangle raw output.
+ * the model. Deliberately NOT chat data: the transcript is page-memory only and never becomes a Conversation /
+ * message / export / backup artifact, because the output may carry secrets.
+ *
+ * Layout mirrors the chat screen (the user asked for exact parity): FlashList `inverted` + the double-mirror
+ * workaround (scrollbar back to the right, cells counter-mirrored), newest run at the bottom; each response carries
+ * the chat-style footer (gear + small status text) whose whole row opens a Menu for per-response copy - the old
+ * whole-transcript copy button is gone; the input bar replicates ChatInputBar's recipe (MD3 filled native multiline
+ * auto-grow field + send/stop IconButton on the right).
  *
  * Lifecycle (rule 42): leaving the page (unmount) aborts the running command -> the connection drops -> the runner
  * kills the process group; pushing the copy viewer on top does NOT unmount this page (native-stack keeps it), and
  * backgrounding does NOT kill - a release legitimately runs for minutes. Commands run PARALLEL with the model's own
  * calls by decision (no app-side queue); the runner still serializes exec per environment, so a command may wait
- * behind a running build - that is normal, not an error.
+ * behind a running build - that is normal, not an error. There is deliberately NO "Reset environment" here: an
+ * environment dies on the runner's idle TTL (rule 40) and rebuilding one is the model's job, not a user action.
  */
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react"
+import React, { useEffect, useMemo, useRef, useState } from "react"
 import {
   Clipboard,
   Keyboard,
@@ -22,19 +27,20 @@ import {
   StyleSheet,
   TextInput,
   View,
+  type ScrollViewProps,
 } from "react-native"
+import type { FlashListRef } from "@shopify/flash-list"
+import { FlashList } from "@shopify/flash-list"
 import { useNavigation } from "@react-navigation/native"
-import { Button, IconButton, Text, useTheme } from "react-native-paper"
+import { Icon, IconButton, Menu, Text, useTheme } from "react-native-paper"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useSnapshot } from "valtio"
 import { fs, type MD3Theme } from "../../../app/app.ui.theme"
 import { RUNNER_LIMITS } from "../../../core/runner-protocol"
 import { kRunnerRegistry } from "../../../core/runners"
-import { liveBinding, releaseEnv, runnerflow, runUserExec } from "../../../state/runnerflow"
-import { showNotice } from "../../../state/notice"
+import { liveBinding, runnerflow, runUserExec } from "../../../state/runnerflow"
 import { showToast } from "../../../state/toast"
 import { AppPressable } from "../../components/app-pressable"
-import { ConfirmDialog } from "../../components/confirm-dialog"
 import { useKeyboardLift } from "../../use-keyboard-lift"
 
 interface CliRow {
@@ -45,6 +51,8 @@ interface CliRow {
   status: "running" | "done" | "error" | "cancelled"
   exitCode?: number
   error?: string
+  /** Text selection is open only while Read mode is on (the same Read/Edit gate as the shared TextEditor) */
+  selectionEnabled: boolean
 }
 
 /** Display buffer per run: keep the TAIL (that is where a failure is), drop the head with a marker. */
@@ -70,6 +78,16 @@ function exitLabel(row: CliRow): string {
   return `exit ${row.exitCode ?? 0}`
 }
 
+/**
+ * FlashList `inverted` mirrors the whole list on the X axis (Android scaleX:-1), which drags the scrollbar to the
+ * left - so the ScrollView gets a second scaleX:-1 and each cell an equal counter-mirror (exactly the chat page's
+ * message-list workaround). MUST stay a module-level constant: an inline function changes the component type per
+ * render and rebuilds the ScrollView.
+ */
+function ModuleScroll(props: ScrollViewProps) {
+  return <ScrollView {...props} style={[props.style, styles.flipX]} />
+}
+
 export function RunnerCliScreen({ route }: { route: any }) {
   const theme = useTheme<MD3Theme>()
   const insets = useSafeAreaInsets()
@@ -82,7 +100,8 @@ export function RunnerCliScreen({ route }: { route: any }) {
   const [rows, setRows] = useState<CliRow[]>([])
   const [input, setInput] = useState("")
   const [contentHeight, setContentHeight] = useState(0)
-  const [resetOpen, setResetOpen] = useState(false)
+  const [menuFor, setMenuFor] = useState<string | null>(null)
+  const listRef = useRef<FlashListRef<CliRow>>(null)
 
   // runnerflow ticks this screen (bindings are published there); the pair itself is read raw at render.
   const flowSnap = useSnapshot(runnerflow)
@@ -94,7 +113,6 @@ export function RunnerCliScreen({ route }: { route: any }) {
   const runningRef = useRef<{ id: string; ac: AbortController } | null>(null)
   const bufRef = useRef<{ text: string; truncated: boolean }>({ text: "", truncated: false })
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const scrollRef = useRef<ScrollView>(null)
 
   // Leave the page = kill the command (rule 42): abort -> the runner drops the connection -> process group dies.
   useEffect(
@@ -114,21 +132,6 @@ export function RunnerCliScreen({ route }: { route: any }) {
     setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)))
   }
 
-  const copyAll = () => {
-    const text = rows.map((r) => [`$ ${r.cmd}`, outputTextFor(r), exitLabel(r)].join("\n")).join("\n\n")
-    if (!text) return
-    Clipboard.setString(text)
-    showToast("Copied")
-  }
-
-  useLayoutEffect(() => {
-    navigation.setOptions({
-      title: "Runner CLI",
-      headerRight: () => <IconButton icon="content-copy" size={22} disabled={rows.length === 0} onPress={copyAll} />,
-    })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [navigation, rows])
-
   const openViewer = (label: string, text: string) => {
     navigation.navigate("TextEditor", { label, initialText: text, readOnly: true })
   }
@@ -141,7 +144,7 @@ export function RunnerCliScreen({ route }: { route: any }) {
     setInput("")
     setContentHeight(0)
     bufRef.current = { text: "", truncated: false }
-    setRows((rs) => [...rs, { id, cmd, output: "", truncated: false, status: "running" }])
+    setRows((rs) => [...rs, { id, cmd, output: "", truncated: false, status: "running", selectionEnabled: true }])
     const ac = new AbortController()
     runningRef.current = { id, ac }
 
@@ -182,15 +185,6 @@ export function RunnerCliScreen({ route }: { route: any }) {
     })
   }
 
-  const doReset = async () => {
-    setResetOpen(false)
-    try {
-      await releaseEnv(projectId, convId)
-    } catch (err: any) {
-      showNotice(String(err?.message ?? err), { title: "Reset failed" })
-    }
-  }
-
   const statusText = live
     ? `${runnerName} · env ${(binding?.envId ?? "").slice(0, 6)} · Ready`
     : "No runner environment · Not set up yet"
@@ -198,74 +192,140 @@ export function RunnerCliScreen({ route }: { route: any }) {
   const inputLineHeight = fs(theme, INPUT_LINE_HEIGHT)
   const inputMinHeight = inputLineHeight + 8 * 2
 
+  // Newest run at the bottom: the FlashList takes the transcript REVERSED (the chat page's data convention).
+  const dataForList = useMemo(() => [...rows].reverse(), [rows])
+
+  const renderItem = ({ item }: { item: CliRow }) => (
+    <View style={styles.cellMirror}>
+      <View style={styles.rowBlock}>
+        <AppPressable
+          style={styles.cmdTouch}
+          pressedStyle={styles.pressed}
+          onPress={() => openViewer("Runner command", item.cmd)}
+        >
+          <View style={[styles.cmdBubble, { backgroundColor: theme.colors.primaryContainer }]}>
+            <Text
+              selectable={item.selectionEnabled}
+              style={[styles.mono, { color: theme.colors.onPrimaryContainer, fontSize: fs(theme, 12) }]}
+            >
+              {item.cmd}
+            </Text>
+          </View>
+        </AppPressable>
+
+        <AppPressable
+          style={styles.outTouch}
+          pressedStyle={styles.pressed}
+          onPress={() => openViewer("Runner output", outputTextFor(item))}
+        >
+          <View style={[styles.outBlock, { backgroundColor: theme.colors.surfaceVariant }]}>
+            {item.truncated ? (
+              <Text
+                selectable={item.selectionEnabled}
+                style={[styles.mono, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 11) }]}
+              >
+                {TRUNCATION_MARKER}
+              </Text>
+            ) : null}
+            {item.output ? (
+              <Text
+                selectable={item.selectionEnabled}
+                style={[styles.mono, { color: theme.colors.onSurface, fontSize: fs(theme, 12) }]}
+              >
+                {item.output}
+              </Text>
+            ) : null}
+            {item.error ? (
+              <Text
+                selectable={item.selectionEnabled}
+                style={[styles.mono, { color: theme.colors.error, fontSize: fs(theme, 12) }]}
+              >
+                {item.error}
+              </Text>
+            ) : null}
+          </View>
+        </AppPressable>
+
+        {/* Chat-style response footer (rule 12 shape): gear + small status text; the WHOLE row opens the menu
+            (the gear is a plain Icon - an IconButton inside the AppPressable would be a nested pressable) */}
+        <Menu
+          visible={menuFor === item.id}
+          onDismiss={() => setMenuFor(null)}
+          anchor={
+            <AppPressable style={styles.footerTouch} hoverOpacity={0.6} onPress={() => setMenuFor(item.id)}>
+              <View style={[styles.inlineRow, styles.footerRow]}>
+                <Icon source="cog-outline" size={14} color={theme.colors.onSurfaceVariant} />
+                <Text style={{ color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 11) }}>{exitLabel(item)}</Text>
+              </View>
+            </AppPressable>
+          }
+          contentStyle={{ borderRadius: 8 }}
+        >
+          <Menu.Item
+            leadingIcon="content-copy"
+            title="Copy output"
+            onPress={() => {
+              setMenuFor(null)
+              const text = outputTextFor(item)
+              if (!text) return
+              Clipboard.setString(text)
+              showToast("Copied")
+            }}
+          />
+          <Menu.Item
+            leadingIcon="content-copy"
+            title="Copy command"
+            onPress={() => {
+              setMenuFor(null)
+              Clipboard.setString(item.cmd)
+              showToast("Copied")
+            }}
+          />
+          <Menu.Item
+            leadingIcon="file-outline"
+            title="Open"
+            onPress={() => {
+              setMenuFor(null)
+              openViewer("Runner output", outputTextFor(item))
+            }}
+          />
+        </Menu>
+      </View>
+    </View>
+  )
+
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : undefined}>
       <View style={[styles.statusRow, { borderBottomColor: theme.colors.outlineVariant }]}>
         <View style={styles.statusTextWrap}>
-          <Text
-            style={[styles.statusText, { color: theme.colors.onSurface, fontSize: fs(theme, 13) }]}
-            numberOfLines={1}
-          >
+          <Text style={[styles.statusText, { color: theme.colors.onSurface, fontSize: fs(theme, 13) }]} numberOfLines={1}>
             {statusText}
           </Text>
           {!live ? (
-            <Text style={[styles.statusHint, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 11) }]} numberOfLines={1}>
+            <Text
+              style={[styles.statusHint, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 11) }]}
+              numberOfLines={1}
+            >
               Ask the model to set the environment up first.
             </Text>
           ) : null}
         </View>
-        <Button compact mode="outlined" disabled={!live} onPress={() => setResetOpen(true)}>
-          Reset environment
-        </Button>
       </View>
 
-      <ScrollView
-        ref={scrollRef}
-        style={styles.flex}
-        contentContainerStyle={styles.rowsWrap}
-        onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
-      >
-        {rows.map((r) => (
-          <View key={r.id} style={styles.rowBlock}>
-            <AppPressable style={styles.cmdTouch} onPress={() => openViewer("Runner command", r.cmd)}>
-              <View style={[styles.cmdBubble, { backgroundColor: theme.colors.primaryContainer }]}>
-                <Text
-                  selectable={false}
-                  style={[styles.mono, { color: theme.colors.onPrimaryContainer, fontSize: fs(theme, 12) }]}
-                >
-                  {r.cmd}
-                </Text>
-              </View>
-            </AppPressable>
-            <AppPressable style={styles.outTouch} onPress={() => openViewer("Runner output", outputTextFor(r))}>
-              <View style={[styles.outBlock, { backgroundColor: theme.colors.surfaceVariant }]}>
-                {r.truncated ? (
-                  <Text
-                    selectable={false}
-                    style={[styles.mono, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 11) }]}
-                  >
-                    {TRUNCATION_MARKER}
-                  </Text>
-                ) : null}
-                {r.output ? (
-                  <Text selectable={false} style={[styles.mono, { color: theme.colors.onSurface, fontSize: fs(theme, 12) }]}>
-                    {r.output}
-                  </Text>
-                ) : null}
-                {r.error ? (
-                  <Text selectable={false} style={[styles.mono, { color: theme.colors.error, fontSize: fs(theme, 12) }]}>
-                    {r.error}
-                  </Text>
-                ) : null}
-              </View>
-            </AppPressable>
-            <Text style={[styles.exitLine, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 11) }]}>
-              {exitLabel(r)}
-            </Text>
-          </View>
-        ))}
-      </ScrollView>
+      <View style={styles.listWrap}>
+        <FlashList
+          ref={listRef}
+          data={dataForList}
+          nestedScrollEnabled
+          inverted
+          keyExtractor={(item) => item.id}
+          renderItem={renderItem}
+          renderScrollComponent={ModuleScroll}
+          contentContainerStyle={styles.rowsWrap}
+        />
+      </View>
 
+      {/* Input bar = ChatInputBar recipe (rule 42): MD3 filled field + send/stop IconButton on the right */}
       <View style={[styles.inputWrap, { marginBottom: keyboardLift, paddingBottom: insets.bottom }]}>
         <View style={styles.inputRow}>
           <View style={[styles.field, { backgroundColor: theme.colors.surfaceVariant }]}>
@@ -278,7 +338,9 @@ export function RunnerCliScreen({ route }: { route: any }) {
               style={[
                 styles.input,
                 { fontSize: inputFontSize, lineHeight: inputLineHeight, color: theme.colors.onSurface },
-                contentHeight > 0 ? { height: Math.min(INPUT_MAX_HEIGHT, Math.max(inputMinHeight, contentHeight)) } : undefined,
+                contentHeight > 0
+                  ? { height: Math.min(INPUT_MAX_HEIGHT, Math.max(inputMinHeight, contentHeight)) }
+                  : undefined,
               ]}
               onContentSizeChange={(e) => setContentHeight(e.nativeEvent.contentSize.height)}
               selectionColor={theme.colors.primary}
@@ -288,34 +350,27 @@ export function RunnerCliScreen({ route }: { route: any }) {
             />
           </View>
           <View style={styles.side}>
-            {busy ? (
-              <Button compact mode="outlined" onPress={() => runningRef.current?.ac.abort()}>
-                Stop
-              </Button>
-            ) : (
-              <Button compact mode="contained" disabled={!input.trim()} onPress={() => void run()}>
-                Run
-              </Button>
-            )}
+            <IconButton
+              icon={busy ? "stop" : "send"}
+              size={22}
+              style={styles.iconBtn}
+              onPress={() => {
+                if (busy) runningRef.current?.ac.abort()
+                else void run()
+              }}
+            />
           </View>
         </View>
       </View>
-
-      <ConfirmDialog
-        visible={resetOpen}
-        title="Reset environment"
-        body="The remote workspace of this conversation is deleted on the runner. The model will have to set the environment up again before anything can run."
-        confirmLabel="Reset"
-        danger
-        onConfirm={() => void doReset()}
-        onCancel={() => setResetOpen(false)}
-      />
     </KeyboardAvoidingView>
   )
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  flipX: { transform: [{ scaleX: -1 }] },
+  cellMirror: { transform: [{ scaleX: -1 }] },
+  pressed: { opacity: 0.6 },
   statusRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -327,16 +382,20 @@ const styles = StyleSheet.create({
   statusTextWrap: { flex: 1 },
   statusText: { fontWeight: "600" },
   statusHint: { marginTop: 2 },
+  listWrap: { flex: 1 },
   rowsWrap: { padding: 12, gap: 12 },
-  rowBlock: { width: "100%" },
+  rowBlock: { width: "100%", gap: 6 },
   // AppPressable sizing rule: the tap area is the CHILD, so the sized block lives here, not on the style frame.
   cmdTouch: { alignSelf: "flex-end", maxWidth: "82%" },
   cmdBubble: { borderRadius: 8, paddingVertical: 6, paddingHorizontal: 10 },
-  outTouch: { width: "100%", marginTop: 6 },
+  outTouch: { width: "100%" },
   outBlock: { alignSelf: "stretch", borderRadius: 4, padding: 8, gap: 4 },
   mono: { fontFamily: "monospace", includeFontPadding: false },
-  exitLine: { marginTop: 4, textAlign: "left" },
-  inputWrap: { paddingHorizontal: 8, paddingTop: 6 },
+  // Chat-style response footer (rule 12 shape): gear left of the small text; the whole row is the tap area
+  footerTouch: { alignSelf: "flex-start", paddingVertical: 2 },
+  inlineRow: { flexDirection: "row", alignItems: "center", gap: 4 },
+  footerRow: { marginTop: 4, gap: 6 },
+  inputWrap: { paddingHorizontal: 8, paddingTop: 6, paddingBottom: 6 },
   inputRow: { flexDirection: "row", alignItems: "flex-end", gap: 6 },
   field: { flex: 1, borderRadius: 4, overflow: "hidden" },
   input: {
@@ -349,4 +408,5 @@ const styles = StyleSheet.create({
     overflow: "scroll",
   },
   side: { flexDirection: "row", alignItems: "center", justifyContent: "center" },
+  iconBtn: { margin: 0 },
 })
