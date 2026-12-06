@@ -9,7 +9,8 @@
  * the chat-style footer (gear + small status text) whose whole row opens a Menu for per-response copy - the old
  * whole-transcript copy button is gone; the input bar replicates ChatInputBar's recipe (MD3 filled native multiline
  * auto-grow field + send/stop IconButton on the right) plus [up]/[down] history buttons that overwrite the field
- * with an earlier command (page-memory only).
+ * with an earlier command (page-memory only). Bubble/output bodies respond to NO taps (chat rule 12 parity): the
+ * ONLY entry to view/copy is the footer gear row's menu (`Open` = the TextEditor readOnly viewer).
  *
  * Lifecycle (rule 42): leaving the page (unmount) aborts the running command -> the connection drops -> the runner
  * kills the process group; pushing the copy viewer on top does NOT unmount this page (native-stack keeps it), and
@@ -227,11 +228,9 @@ export function RunnerCliScreen({ route }: { route: any }) {
   const renderItem = ({ item }: { item: CliRow }) => (
     <View style={styles.cellMirror}>
       <View style={styles.rowBlock}>
-        <AppPressable
-          style={styles.cmdTouch}
-          pressedStyle={styles.pressed}
-          onPress={() => openViewer("Runner command", item.cmd)}
-        >
+        {/* Command bubble: user-bubble style, NO body tap (rule 12 parity) - viewing/copying goes through the
+            footer gear row's menu only. */}
+        <View style={styles.cmdTouch}>
           <View style={[styles.cmdBubble, { backgroundColor: theme.colors.primaryContainer }]}>
             <Text
               selectable={item.selectionEnabled}
@@ -240,13 +239,10 @@ export function RunnerCliScreen({ route }: { route: any }) {
               {item.cmd}
             </Text>
           </View>
-        </AppPressable>
+        </View>
 
-        <AppPressable
-          style={styles.outTouch}
-          pressedStyle={styles.pressed}
-          onPress={() => openViewer("Runner output", outputTextFor(item))}
-        >
+        {/* Output block: same no-body-tap rule - the menu's `Open` is the fullscreen view. */}
+        <View style={styles.outTouch}>
           <View style={[styles.outBlock, { backgroundColor: theme.colors.surfaceVariant }]}>
             {item.truncated ? (
               <Text
@@ -273,7 +269,7 @@ export function RunnerCliScreen({ route }: { route: any }) {
               </Text>
             ) : null}
           </View>
-        </AppPressable>
+        </View>
 
         {/* Chat-style response footer (rule 12 shape): gear + small status text. Verbatim from message-bubble:
             no `alignSelf` on the anchor (the outer View stretches to the row, so the WHOLE row is the tap area,
@@ -428,7 +424,6 @@ export function RunnerCliScreen({ route }: { route: any }) {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   cellMirror: mirrorTransformStyle,
-  pressed: { opacity: 0.6 },
   statusRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -443,7 +438,7 @@ const styles = StyleSheet.create({
   listWrap: { flex: 1 },
   rowsWrap: { paddingVertical: 8 },
   rowBlock: { width: "100%", paddingHorizontal: 16, paddingVertical: 4, gap: 6 },
-  // AppPressable sizing rule: the tap area is the CHILD, so the sized block lives here, not on the style frame.
+  // Sizing frames only (plain Views - the bodies take no taps, rule 12 parity).
   cmdTouch: { alignSelf: "flex-end", maxWidth: "82%" },
   cmdBubble: { borderRadius: 16, paddingVertical: 8, paddingHorizontal: 12 },
   outTouch: { width: "100%" },
