@@ -1,9 +1,10 @@
 /**
- * Settings home: the nine entry rows first (agreed order; copy and icons unchanged, the Debug row
+ * Settings home: the entry rows first (agreed order; copy and icons unchanged, the Debug row
  * keeps its APP_DEBUG gate), then the Appearance preference blocks inlined from the removed
  * second-level Appearance screen (theme / default reasoning display mode / font size — moved verbatim,
  * zero behavior change; setters still persist through state/settings.ts), then Data & Backup (the
- * rule-38 full-app YAML transfer dialogs) and the About App section.
+ * rule-38 full-app YAML transfer dialogs) and the About App section. Experimental (rule 41) is a
+ * top-level entry row into its own second-level screen (experimental.screen.tsx).
  */
 import React from "react"
 import { ScrollView, StyleSheet } from "react-native"
@@ -77,6 +78,14 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         <Divider />
         <List.Item
           style={styles.listItem}
+          title="Skill Hub"
+          description="Browse and add built-in skill templates"
+          left={(p) => <List.Icon {...p} icon="compass-outline" />}
+          onPress={() => navigation.navigate("SkillHub")}
+        />
+        <Divider />
+        <List.Item
+          style={styles.listItem}
           title="Approval"
           description="Let AI file writes run without per-step confirmation"
           left={(p) => <List.Icon {...p} icon="shield-check-outline" />}
@@ -94,7 +103,7 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         <List.Item
           style={styles.listItem}
           title="Remote Runner"
-          description="Run commands on a machine you own (experimental)"
+          description="Run commands on a machine you own"
           left={(p) => <List.Icon {...p} icon="server-network" />}
           onPress={() => navigation.navigate("SettingsRunner")}
         />
@@ -105,6 +114,14 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
           description="Credentials, commit author, and trusted SSH hosts"
           left={(p) => <List.Icon {...p} icon="git" />}
           onPress={() => navigation.navigate("GitConfig")}
+        />
+        <Divider />
+        <List.Item
+          style={styles.listItem}
+          title="Experimental"
+          description="Opt-in behaviors still being validated"
+          left={(p) => <List.Icon {...p} icon="flask-outline" />}
+          onPress={() => navigation.navigate("SettingsExperimental")}
         />
         {/* Gate key is APP_DEBUG - never DEBUG: AGP owns BuildConfig.DEBUG implicitly, and
             dotenv.gradle's String declaration collides with it (generated BuildConfig breaks

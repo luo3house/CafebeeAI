@@ -18,7 +18,7 @@ import { kSkillStore, expandSkillsAtSend } from "../core/skills"
 import { loadConfig } from "../core/config"
 import { setProjectPreference, projectRoot } from "../core/projects"
 import { joinPath, readText, statOf } from "../core/fs"
-import type { ChatMessage, MessagePartToolCall } from "../core/chats"
+import type { ChatMessage, MessagePartToolCall, RunnerRef } from "../core/chats"
 import {
   streamChatCompletion,
   postJSON,
@@ -44,9 +44,12 @@ import { openModelPicker } from "../state/modelpicker"
 import { cancelFormsFor, hasPendingFormFor } from "../state/formflow"
 import { cancelWriteConfirmationsFor, hasPendingWriteFor } from "../state/toolflow"
 import { notifyTurnFinished } from "../state/notifications"
+import { settings, effectiveNudgeText } from "../state/settings"
 
 /** Max model-call steps within one answer (tool-loop cap); the list→search→read→edit tool chain takes many steps, so leave generous headroom */
 const MAX_STEPS = 15
+/** Rule 41 (experimental auto-nudge): max follow-up prompts per attempt when the model stays silent after tool results (reset per retry attempt) */
+const MAX_NUDGES = 2
 
 /**
  * System prompt / tool descriptions / tool-result text sent to the model are always en-US;
@@ -480,7 +483,7 @@ export async function runAssistantTurn(
       ...toWireMessages(opts.messages),
     ]
 
-    for (let step = 0; step < MAX_STEPS; step++) {
+    for (let step = 0, nudgesUsed = 0; step < MAX_STEPS; step++) {
       if (entry.stopped) return "stopped"
 
       const handlers: StreamHandlers = {
@@ -513,11 +516,23 @@ export async function runAssistantTurn(
 
       const calls: AccumulatedToolCall[] = outcome.toolCalls
       if (calls.length === 0) {
-        // No tool calls: the final answer of this turn. An empty stream is treated as a retryable error (bounded retry outside).
-        const hasContent = assistant.parts.some(
-          (p) => p.type === "text" || p.type === "reasoning" || p.type === "tool_call"
-        )
-        if (!hasContent) throw new Error("Empty response: the server ended the stream immediately without returning data")
+        // No tool calls: this response must answer. Judge THIS response only - the earlier steps' parts never
+        // count (a tool card is not an answer: counting accumulated parts let "tool result -> silent reply"
+        // slip through as a completion, surfacing as "tool card + Reply complete" with no body at all).
+        const hasVisibleText = outcome.text.trim().length > 0
+        const hasThinking = outcome.reasoning.trim().length > 0
+        // Experimental auto-nudge (rule 41): no visible text right after tool results -> send the follow-up
+        // prompt and keep the loop going (wire-layer only, never history), at most MAX_NUDGES per attempt.
+        if (!hasVisibleText && toolParts.size > 0 && settings.experimentalAutoNudge && nudgesUsed < MAX_NUDGES) {
+          nudgesUsed++
+          wire.push({ role: "user", content: effectiveNudgeText() })
+          continue
+        }
+        if (!hasVisibleText && !hasThinking) {
+          // A truly empty reply is a protocol violation at ANY step (including after tools): retryable error,
+          // bounded outside. It must never be treated as a finished answer.
+          throw new Error("Empty response: the server ended the stream without returning any text or tool calls")
+        }
         return "done"
       }
 
@@ -555,7 +570,15 @@ export async function runAssistantTurn(
               flushUI()
               return "stopped"
             }
-            const value = raced as { ok?: boolean; rejected?: boolean; error?: string }
+            const value = raced as { ok?: boolean; rejected?: boolean; error?: string; runnerRef?: RunnerRef }
+            // Display-only binding (rule 42): the resolved (runnerId, envId) is recorded on the PART for the
+            // conversation's runner strip / ToolDetail and removed from the payload first - the model never sees
+            // environment ids (rule 40) and `result` stays exactly the JSON the tool built.
+            const runnerRef = value?.runnerRef
+            if (runnerRef) {
+              part.runnerRef = runnerRef
+              delete value.runnerRef
+            }
             if (value.ok === false) {
               part.status = value.rejected ? "rejected" : "error"
               part.error = value.error ?? "Tool execution failed"
@@ -576,11 +599,9 @@ export async function runAssistantTurn(
       }
     }
 
-    // Step limit reached: the last response is already contained in parts, treated as done (matches the AI SDK stopWhen semantics)
-    const hasContent = assistant.parts.some(
-      (p) => p.type === "text" || p.type === "reasoning" || p.type === "tool_call"
-    )
-    if (!hasContent) throw new Error("Empty response: the server ended the stream immediately without returning data")
+    // Step limit reached: the last response's tool calls were executed and their results are in parts; treated as
+    // done (matches the AI SDK stopWhen semantics). This exit is only reachable with tool parts present - a
+    // content-free response throws/retries inside the loop above.
     return "done"
   }
 

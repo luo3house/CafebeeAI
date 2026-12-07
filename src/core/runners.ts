@@ -120,7 +120,21 @@ export function validateRunnerInput(raw: { name?: string; baseUrl?: string; tags
   return { ok: true, value: { name, baseUrl, tags } }
 }
 
-export type RunnerLookup = { ok: true; runner: RunnerRecord } | { ok: false; error: string }
+export type RunnerLookup =
+  | { ok: true; runner: RunnerRecord }
+  | {
+      ok: false
+      /** Why the lookup failed; the caller turns this into model-facing copy AFTER probing liveness. */
+      reason: "none_configured" | "missing_id" | "unknown_id" | "ambiguous"
+      /** The id the model passed (trimmed; empty for `missing_id`) */
+      needle: string
+      /**
+       * Health-blind candidate set for the failure message: every configured record (`unknown_id`/`missing_id`), or
+       * the prefix matches (`ambiguous`). Never a name string - the caller filters these to reachable ones so a dead
+       * machine never appears as a candidate.
+       */
+      candidates: RunnerRecord[]
+    }
 
 class RunnerRegistry {
   private items: RunnerRecord[] = []
@@ -249,38 +263,31 @@ class RunnerRegistry {
    * 4 characters is accepted, because a model copying a 32-character id occasionally truncates it and a hard failure
    * there would cost the whole turn. Ambiguity is never resolved silently - it reports the candidates instead.
    *
-   * An empty id means "the only one": with exactly one endpoint configured that is unambiguous and worth accepting
-   * (the tool descriptions promise it); with several it is a hard failure telling the model to choose.
+   * `runner_id` is REQUIRED on every runner_* tool: a missing/empty id is a hard failure (rule 40), never "the only
+   * one". Matching stays health-blind and synchronous; liveness probing happens only in the failure-message layer.
    */
   resolve(id: string): RunnerLookup {
     const items = this.items
-    if (items.length === 0) {
-      return { ok: false, error: "No runner is configured. Add one in Settings > Remote Runner > Runner Management." }
-    }
     const needle = id.trim()
+    if (items.length === 0) {
+      return { ok: false, reason: "none_configured", needle, candidates: [] }
+    }
     if (!needle) {
-      if (items.length === 1) return { ok: true, runner: items[0] }
-      const names = items.map((r) => `${r.name} (${r.id})`).join(", ")
-      return {
-        ok: false,
-        error: `No runner_id was given and more than one runner is configured. Call list_runners, then pass runner_id. Available: ${names}`,
-      }
+      return { ok: false, reason: "missing_id", needle, candidates: items }
     }
 
     const exact = items.find((r) => r.id === needle)
     if (exact) return { ok: true, runner: exact }
 
     const lower = needle.toLowerCase()
-    if (lower.length < 4) {
-      return { ok: false, error: `Unknown runner id "${needle}". Call list_runners for the current list.` }
+    if (lower.length >= 4) {
+      const prefixed = items.filter((r) => r.id.toLowerCase().startsWith(lower))
+      if (prefixed.length === 1) return { ok: true, runner: prefixed[0] }
+      if (prefixed.length > 1) {
+        return { ok: false, reason: "ambiguous", needle, candidates: prefixed }
+      }
     }
-    const prefixed = items.filter((r) => r.id.toLowerCase().startsWith(lower))
-    if (prefixed.length === 1) return { ok: true, runner: prefixed[0] }
-    if (prefixed.length > 1) {
-      const names = prefixed.map((r) => `${r.name} (${r.id})`).join(", ")
-      return { ok: false, error: `runner_id "${needle}" is ambiguous. Candidates: ${names}` }
-    }
-    return { ok: false, error: `Unknown runner id "${needle}". Call list_runners for the current list.` }
+    return { ok: false, reason: "unknown_id", needle, candidates: items }
   }
 
   /** Every declared tag, deduped and sorted - display/import convenience only, nothing routes on it. */

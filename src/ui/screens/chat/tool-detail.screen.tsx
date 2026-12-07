@@ -41,6 +41,10 @@ export function buildToolDetailMarkdown(part: MessagePartToolCall, indicator: st
   if (approvalNote) out.push(approvalNote, "")
 
   out.push("## Tool call", "", `Name: \`${part.name}\``, "", `Status: \`${part.status ?? "running"}\``, "", `Call id: \`${part.id}\``, "")
+  if (part.runnerRef) {
+    // Rule 42: display-only binding (never part of `result`, so the model never saw these ids)
+    out.push(`Runner id: \`${part.runnerRef.runnerId}\``, "", `Environment id: \`${part.runnerRef.envId}\``, "")
+  }
 
   const entries = Object.entries(part.args ?? {})
   out.push("## Input", "")

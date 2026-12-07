@@ -19,10 +19,12 @@
  * prescript to re-run, rebuilding an environment is cheap.
  */
 import { proxy } from "valtio"
+import type { RunnerRef } from "../core/chats"
 import { kRunnerRegistry, type RunnerRecord } from "../core/runners"
 import {
   dropRunnerStaging,
   packProjectPath,
+  probeRunnerHealth,
   runnerCreateEnv,
   runnerDownloadZip,
   runnerExec,
@@ -88,11 +90,24 @@ export interface ResolveRunnerResult {
 }
 
 /**
- * Registry id -> runner, app-side. Exact id first, then a unique prefix (a model copying a 32-character id
- * occasionally truncates one); an empty id means "the only configured runner". Ambiguity is reported, never guessed.
- * There is no tag routing any more: tags are descriptive metadata the model reads and judges for itself.
+ * The single "nothing is reachable" line (rule 40): every model-facing failure path collapses to it when zero
+ * runners answer health - names and counts are deliberately absent (a dead machine is never a candidate).
  */
-export function resolveRunner(runnerId: string): ResolveRunnerResult {
+export const NO_ACTIVE_RUNNER_ERROR =
+  "No active runner is reachable right now. Check that the runner machine is running and reachable, then retry."
+
+const MISSING_RUNNER_ID_ERROR = "Missing required argument: runner_id. Call list_runners, then pass runner_id."
+
+/**
+ * Registry id -> runner, app-side. Exact id first, then a unique prefix (a model copying a 32-character id
+ * occasionally truncates one); a missing/empty id is a HARD error - `runner_id` is required on every runner_* tool
+ * and there is no "the only one" fallback. Ambiguity is reported, never guessed. There is no tag routing any more:
+ * tags are descriptive metadata the model reads and judges for itself.
+ *
+ * Failure messages name REACHABLE candidates only (rule 40): matching stays health-blind and synchronous, and only
+ * the error path probes liveness (5s cap per runner, parallel) so an inactive machine never appears as a choice.
+ */
+export async function resolveRunner(runnerId: string, signal?: AbortSignal): Promise<ResolveRunnerResult> {
   const registry = kRunnerRegistry()
   if (!registry.isUsable()) {
     return {
@@ -102,8 +117,36 @@ export function resolveRunner(runnerId: string): ResolveRunnerResult {
     }
   }
   const found = registry.resolve(runnerId)
-  if (!found.ok) return { ok: false, code: "runner_missing", error: found.error }
-  return { ok: true, runner: found.runner }
+  if (found.ok) return { ok: true, runner: found.runner }
+
+  const probes = await Promise.all(
+    registry.list().map(async (item) => ({ item, health: await probeRunnerHealth(item, signal) }))
+  )
+  const active = probes.filter((p) => p.health.ok).map((p) => p.item)
+  if (!active.length) return { ok: false, code: "net_unreachable", error: NO_ACTIVE_RUNNER_ERROR }
+
+  const names = (rs: RunnerRecord[]) => rs.map((r) => `${r.name} (${r.id})`).join(", ")
+  if (found.reason === "missing_id") {
+    return { ok: false, code: "bad_request", error: MISSING_RUNNER_ID_ERROR }
+  }
+  if (found.reason === "unknown_id") {
+    return {
+      ok: false,
+      code: "runner_missing",
+      error: `Unknown runner id "${found.needle}". Call list_runners for the current list. Active runners: ${names(active)}`,
+    }
+  }
+  // Ambiguous: only the PREFIX matches are candidates, and only the reachable ones are named.
+  const matchIds = new Set(found.candidates.map((r) => r.id))
+  const matchingActive = active.filter((r) => matchIds.has(r.id))
+  return {
+    ok: false,
+    code: "runner_missing",
+    error:
+      `runner_id "${found.needle}" is ambiguous. Reachable candidates: ` +
+      `${matchingActive.length ? names(matchingActive) : "none"} ` +
+      `(${matchingActive.length} of ${found.candidates.length} matching runners are reachable)`,
+  }
 }
 
 /* ------------------------------------------------------------------ env lifecycle */
@@ -375,31 +418,128 @@ export function runDownload(
   })
 }
 
-/** Explicit "Reset environment" (UI) / conversation cleanup: release on the runner, then forget it locally. */
-export async function releaseEnv(projectId: string, convId: string): Promise<void> {
+/**
+ * Close an environment (rule 42's "Close"): a FORCE close, available at any time. Drops the in-memory record
+ * immediately and fires ONE `/v1/release` at the runner WITHOUT awaiting it (errors are swallowed - the host may be
+ * offline, and its idle TTL reclaims the environment anyway). A model turn mid-exec keeps running against the
+ * (dying) environment; its next tool call simply creates a fresh one - that is the force semantics.
+ */
+export function closeEnvironment(projectId: string, convId: string): void {
   const key = keyOf(projectId, convId)
   const entry = envs.get(key)
   forget(key)
-  if (!entry) return
-  await releaseOnRunner(entry.runnerId, entry.envId)
+  if (entry) void releaseOnRunner(entry.runnerId, entry.envId)
 }
 
-/** Conversation deleted: release its environment (fire-and-forget, never blocks the delete). */
+/** Conversation deleted: close its environment (fire-and-forget, never blocks the delete). */
 export function releaseForConversation(projectId: string, convId: string): void {
-  void releaseEnv(projectId, convId)
+  closeEnvironment(projectId, convId)
 }
 
-/** Project deleted: drop every environment belonging to it. */
+/** Project deleted: close every environment belonging to it. */
 export function releaseForProject(projectId: string): void {
   const prefix = `${projectId}:`
   for (const key of [...envs.keys()]) {
     if (!key.startsWith(prefix)) continue
-    const convId = key.slice(prefix.length)
-    void releaseEnv(projectId, convId)
+    closeEnvironment(projectId, key.slice(prefix.length))
   }
 }
 
 /** Default exec timeout when the model omits one (clamped again by the client and by the runner). */
 export function defaultExecTimeoutMs(): number {
   return RUNNER_LIMITS.execDefaultMs
+}
+
+/* ------------------------------------------------------------------ user exec + runner strip (rule 42) */
+
+/** The conversation's LIVE environment right now (created by a model tool call, not yet released or replaced). */
+export function liveBinding(projectId: string, convId: string): RunnerRef | null {
+  const entry = envs.get(keyOf(projectId, convId))
+  return entry ? { runnerId: entry.runnerId, envId: entry.envId } : null
+}
+
+/**
+ * The USER's own exec (rule 42): a command the human typed on the Runner CLI page, run against the conversation's
+ * ALREADY EXISTING environment. The command body never enters the model's context and its output never becomes a
+ * message - it stays on that page only.
+ *
+ * Deliberately no app-side queue and no ensureEnv: the runner serializes exec per environment on its own (waiting
+ * behind a running build is normal), and an auto-created empty workspace would run a release against nothing. An
+ * environment reaped mid-use is NOT self-healed either - the replay would restore the uploaded sources but never the
+ * dependencies the model installed with exec - so the honest answer is "set the environment up again".
+ */
+export function runUserExec(
+  projectId: string,
+  convId: string,
+  cmd: string,
+  timeoutMs: number,
+  onOutput: (text: string) => void,
+  signal?: AbortSignal
+): Promise<RunnerExecOutcome> {
+  const entry = envs.get(keyOf(projectId, convId))
+  if (!entry) {
+    return Promise.resolve({
+      ok: false,
+      code: "env_gone",
+      error:
+        "No runner environment exists for this conversation yet. Ask the model to set one up first (upload the " +
+        "sources and install whatever the build needs), then run your command again.",
+    })
+  }
+  const runner = kRunnerRegistry().get(entry.runnerId)
+  if (!runner) {
+    return Promise.resolve({
+      ok: false,
+      code: "runner_missing",
+      error: "runner_missing: The runner this environment belongs to is no longer in the registry.",
+    })
+  }
+  return runnerExec(runner, entry.envId, cmd, timeoutMs, onOutput, signal).then((result) => {
+    if (!result.ok && result.code === "env_gone") {
+      return {
+        ok: false,
+        code: "env_gone",
+        cancelled: result.cancelled,
+        error: "env_gone: The runner environment expired. Ask the model to set the environment up again, then retry.",
+      }
+    }
+    return {
+      ok: result.ok,
+      error: result.error,
+      code: result.code,
+      cancelled: result.cancelled,
+      exitCode: result.value?.exitCode,
+      output: result.value?.output,
+    }
+  })
+}
+
+/** One in-memory live environment - the runner strip chip (own conversation) and the global summary list. */
+export interface LiveEnvItem {
+  projectId: string
+  convId: string
+  runnerId: string
+  envId: string
+  createdAt: number
+}
+
+/**
+ * Every conversation's LIVE environment right now (rule 42, 2026-11-28 rework): the summary is the in-memory
+ * active set, nothing historical - the tool parts' `runnerRef` is ToolDetail display only and is never scanned
+ * here. Keyed by (projectId, convId), one environment per conversation.
+ */
+export function listLiveEnvs(): LiveEnvItem[] {
+  const out: LiveEnvItem[] = []
+  for (const [key, entry] of envs) {
+    const sep = key.indexOf(":")
+    if (sep < 0) continue
+    out.push({
+      projectId: key.slice(0, sep),
+      convId: key.slice(sep + 1),
+      runnerId: entry.runnerId,
+      envId: entry.envId,
+      createdAt: entry.createdAt,
+    })
+  }
+  return out
 }

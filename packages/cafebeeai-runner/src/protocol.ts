@@ -63,6 +63,11 @@ export const LIMITS = {
   jsonMaxBytes: 64 * 1024,
 } as const
 
+/**
+ * `/v1/health` response. The route requires the bearer token like every other route - a successful answer therefore
+ * proves both liveness and a correct token. The payload deliberately carries nothing about host configuration:
+ * `before_script` used to be reported as a boolean and is not any more (host setup is host business).
+ */
 export interface HealthResponse {
   /** The runner package's own version. Display only - never used for compatibility decisions. */
   version: string
@@ -71,8 +76,6 @@ export interface HealthResponse {
   uptimeSec: number
   /** Whether this instance is serving TLS (mirrors `ssl_enable`) */
   tls: boolean
-  /** Whether a `before_script` is configured (the content is never exposed) */
-  before_script: boolean
 }
 
 /** `/v1/envs` takes no body at all: an environment is just an empty workspace now. */

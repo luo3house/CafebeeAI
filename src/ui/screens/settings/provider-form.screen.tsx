@@ -28,6 +28,10 @@ export function ProviderFormScreen({ navigation, route }: { navigation: any; rou
   const [models, setModels] = useState<string[]>([])
   const [fetching, setFetching] = useState(false)
   const [saving, setSaving] = useState(false)
+  // Secret hydration gate (A2): the stored API key is read asynchronously, and a Save landing before (or without)
+  // a successful read used to submit a blank key, which deleted the stored one. Create mode has nothing to hydrate.
+  const [secretsReady, setSecretsReady] = useState(!providerId)
+  const [secretsFailed, setSecretsFailed] = useState(false)
 
   const modelTable = useMemo(() => {
     if (!models.length) return ""
@@ -40,20 +44,35 @@ export function ProviderFormScreen({ navigation, route }: { navigation: any; rou
     if (!providerId) return
     let alive = true
     const provider = kProviderRegistry().getById(providerId)
-    if (!provider) return
+    if (!provider) {
+      // Nothing to hydrate; leave the form usable rather than dead-locking the Save button.
+      setSecretsReady(true)
+      return
+    }
     setName(provider.name)
     setBaseURL(provider.baseURL)
     setModels(provider.modelNamesCache ?? [])
-    // Secrets live in EncryptedStorage: hydrate the form asynchronously
+    setSecretsReady(false)
+    setSecretsFailed(false)
+    // Secrets live in EncryptedStorage: hydrate the form asynchronously. A read FAILURE is kept distinct from
+    // "no secret stored" — swallowing it here is what allowed a save to erase a perfectly good key (A2).
     void kSecretStore()
-      .loadSecret(provider.id)
-      .then((secrets) => {
+      .loadSecretChecked(provider.id)
+      .then((res) => {
         if (!alive) return
-        setApiKey(secrets.apiKey ?? "")
-        const hs = Object.entries(secrets.headers ?? {})
+        if (!res.ok) {
+          setSecretsFailed(true)
+          return
+        }
+        setApiKey(res.secrets.apiKey ?? "")
+        const hs = Object.entries(res.secrets.headers ?? {})
         setHeaders(hs.length ? hs.map(([key, value]) => ({ key, value })) : [{ key: "", value: "" }])
+        setSecretsReady(true)
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!alive) return
+        setSecretsFailed(true)
+      })
     return () => {
       alive = false
     }
@@ -64,12 +83,27 @@ export function ProviderFormScreen({ navigation, route }: { navigation: any; rou
       showNotice("Please enter a name and Base URL", { title: "Missing required fields" })
       return
     }
+    if (isEdit && !secretsReady) {
+      showNotice("The stored API key has not finished loading yet. Please wait a moment, then save again.", {
+        title: "Secrets not ready",
+      })
+      return
+    }
+    if (isEdit && secretsFailed) {
+      showNotice(
+        "The stored API key could not be read, so saving now would delete it. Reopen this page and try again, or re-enter the key.",
+        { title: "Secrets not ready" },
+      )
+      return
+    }
     setSaving(true)
     try {
       const payload = {
         name: name.trim(),
         baseURL: normalizeBaseURL(baseURL),
-        apiKey: apiKey.trim() || undefined,
+        // Explicit strings, never `undefined`: with the hydration gate above a blank field really means "clear
+        // it", and `undefined` in the SecretStore means "leave the stored value alone" (A3).
+        apiKey: apiKey.trim(),
         headers: Object.fromEntries(headers.filter((h) => h.key.trim()).map((h) => [h.key.trim(), h.value])),
       }
       if (isEdit) {
@@ -179,7 +213,13 @@ export function ProviderFormScreen({ navigation, route }: { navigation: any; rou
         {fetching ? <ActivityIndicator /> : null}
         {!fetching && modelTable ? <MarkdownBlock content={modelTable} selectable={false} color={theme.colors.onSurface} /> : null}
 
-        <Button mode="contained" style={{ marginTop: 16 }} loading={saving} onPress={doSave}>
+        <Button
+          mode="contained"
+          style={{ marginTop: 16 }}
+          loading={saving}
+          disabled={isEdit && (!secretsReady || secretsFailed)}
+          onPress={doSave}
+        >
           Save
         </Button>
       </ScrollView>

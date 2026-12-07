@@ -17,14 +17,32 @@ export type ReasoningMode = "min" | "inline" | "scroll" | "full"
 /** Discrete app-wide font scale presets (1 = the current built-in sizes). Keep in sync with the load-side list in core/app-settings.ts. */
 export const FONT_SCALE_PRESETS = [0.9, 1, 1.1, 1.25] as const
 
+/**
+ * Rule 41 (experimental auto-nudge): the built-in follow-up prompt sent when the model goes silent right after
+ * tool results. Model-facing copy - en-US only (rule 14). The user may override it in Settings -> Experimental;
+ * a blank override falls back to this default at send time.
+ */
+export const DEFAULT_NUDGE_TEXT =
+  "Your last reply after the tool results was empty. Please continue the task. " +
+  "If the work is finished, reply with a short summary in text; if it is not, keep calling tools until it is."
+
+/** The nudge text actually sent to the model: the user's override when non-blank, otherwise the built-in default. */
+export function effectiveNudgeText(): string {
+  return settings.experimentalNudgeText.trim() || DEFAULT_NUDGE_TEXT
+}
+
 export const settings = proxy<{
   themeMode: ThemeMode
   reasoningMode: ReasoningMode
   autoApproveWrites: boolean
   fontScale: number
   completionNotifications: boolean
-  /** Experimental (rule 40): gates the remote-runner tools. Off = no runner tools are offered to the model. */
+  /** Rule 40: gates the remote-runner tools. Off = no runner tools are offered to the model. */
   runnerEnabled: boolean
+  /** Rule 41 (experimental): auto-send a follow-up prompt when the model returns no visible text right after tool results. */
+  experimentalAutoNudge: boolean
+  /** Rule 41: the follow-up prompt text (wire-layer only, never history); blank = DEFAULT_NUDGE_TEXT above. */
+  experimentalNudgeText: string
 }>({
   themeMode: "newsprint",
   reasoningMode: "min",
@@ -32,6 +50,8 @@ export const settings = proxy<{
   fontScale: 1,
   completionNotifications: false,
   runnerEnabled: false,
+  experimentalAutoNudge: false,
+  experimentalNudgeText: "",
 })
 
 /** Hydrated flag: setters never write the disk file before the first load finished (a write racing hydration could clobber it). */
@@ -46,6 +66,8 @@ export function appSettingsSnapshot(): AppSettingsSpec {
     auto_approve_writes: settings.autoApproveWrites,
     completion_notifications: settings.completionNotifications,
     runner_enabled: settings.runnerEnabled,
+    experimental_auto_nudge: settings.experimentalAutoNudge,
+    experimental_nudge_text: settings.experimentalNudgeText,
   }
 }
 
@@ -68,6 +90,8 @@ export async function hydrateAppSettings(): Promise<void> {
     if (spec.auto_approve_writes !== undefined) settings.autoApproveWrites = spec.auto_approve_writes
     if (spec.completion_notifications !== undefined) settings.completionNotifications = spec.completion_notifications
     if (spec.runner_enabled !== undefined) settings.runnerEnabled = spec.runner_enabled
+    if (spec.experimental_auto_nudge !== undefined) settings.experimentalAutoNudge = spec.experimental_auto_nudge
+    if (spec.experimental_nudge_text !== undefined) settings.experimentalNudgeText = spec.experimental_nudge_text
   }
   hydrated = true
 }
@@ -80,12 +104,15 @@ export async function hydrateAppSettings(): Promise<void> {
  * so a backup value (either state) is ignored and the local toggle keeps its own state.
  * `runner_enabled` is skipped for the same reason (rule 40): turning it on is the user's explicit acceptance of
  * "project files leave this device and arbitrary commands run on a remote machine", which must be a local act.
+ * The experimental_nudge keys (rule 41) apply directly - a prompt tweak has no permission/security semantics.
  */
 export function applyImportedAppSettings(spec: AppSettingsSpec): void {
   if (spec.theme_mode !== undefined) setThemeMode(spec.theme_mode)
   if (spec.reasoning_mode !== undefined) setReasoningMode(spec.reasoning_mode)
   if (spec.font_scale !== undefined) setFontScale(spec.font_scale)
   if (spec.auto_approve_writes !== undefined) setAutoApproveWrites(spec.auto_approve_writes)
+  if (spec.experimental_auto_nudge !== undefined) setExperimentalAutoNudge(spec.experimental_auto_nudge)
+  if (spec.experimental_nudge_text !== undefined) setExperimentalNudgeText(spec.experimental_nudge_text)
 }
 
 export function setThemeMode(mode: ThemeMode) {
@@ -115,5 +142,16 @@ export function setCompletionNotifications(enabled: boolean) {
 
 export function setRunnerEnabled(enabled: boolean) {
   settings.runnerEnabled = enabled
+  persistSettings()
+}
+
+export function setExperimentalAutoNudge(enabled: boolean) {
+  settings.experimentalAutoNudge = enabled
+  persistSettings()
+}
+
+/** Blank text restores the built-in default (llm/chat.ts falls back at send time). Max length gated by the zod schema. */
+export function setExperimentalNudgeText(text: string) {
+  settings.experimentalNudgeText = text
   persistSettings()
 }

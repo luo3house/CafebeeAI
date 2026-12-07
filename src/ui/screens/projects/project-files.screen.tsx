@@ -29,6 +29,7 @@ import { AppPressable } from "../../components/app-pressable"
 import { CheckRow } from "../../components/option-row"
 import { dialogCompact } from "../../components/dialog-compact"
 import { AppDialog } from "../../components/app-dialog"
+import { useExportToDownloads } from "../../components/export-to-downloads"
 import { dialogLiftStyle, useKeyboardLift } from "../../use-keyboard-lift"
 import { useModalInputFocus } from "../../use-modal-input-focus"
 import type { RootStackParamList } from "../../../app/app.ui.navigator"
@@ -124,6 +125,8 @@ export function ProjectFilesScreen({ navigation, route }: Props) {
   const dlgStyle = dialogLiftStyle(keyboardLift)
   const renameInputRef = useModalInputFocus(renaming !== null)
   const dirInputRef = useModalInputFocus(mkdirDlg)
+  // Row-menu "Export to Downloads" (files only) plus its overwrite / keep-both dialog
+  const exportToDownloads = useExportToDownloads()
 
   const dirAbs = projectId ? projectDir(projectId, relDir) : ""
   // In-flight listings must not overwrite a newer project/directory selection
@@ -480,6 +483,17 @@ export function ProjectFilesScreen({ navigation, route }: Props) {
                       onDismiss={() => setMenuFor(null)}
                       anchor={<IconButton icon="dots-horizontal" size={18} onPress={() => setMenuFor(item.path)} style={{ margin: 0 }} />}
                     >
+                      {/* Files only: folders are not exported (a Download entry is a single file) */}
+                      {!item.isDirectory ? (
+                        <Menu.Item
+                          title="Export to Downloads"
+                          leadingIcon="download-outline"
+                          onPress={() => {
+                            setMenuFor(null)
+                            exportToDownloads.start({ name: item.name, path: item.path })
+                          }}
+                        />
+                      ) : null}
                       <Menu.Item
                         title="Rename"
                         leadingIcon="pencil-outline"
@@ -592,6 +606,8 @@ export function ProjectFilesScreen({ navigation, route }: Props) {
             onCancel={() => setDeleting(null)}
             onConfirm={doDelete}
           />
+
+          {exportToDownloads.dialogs}
         </>
       ) : (
         <View style={styles.center}>

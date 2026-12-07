@@ -1,6 +1,6 @@
 # CafebeeAI runner protocol (v1)
 
-Wire spec for the **remote runner**: a temporary workbench on a machine the user owns, which the app drives over
+Wire spec for the **remote runner**: a temporary sandbox on a machine the user owns, which the app drives over
 HTTP or HTTPS. Mirrored in code by two hand-synchronized files - change all three together:
 
 | File | Side |
@@ -43,24 +43,27 @@ an accepted trade-off for a single-tenant, self-hosted tool with no released thi
 
 ## Authentication
 
-Every route except `GET /v1/health` requires:
+**Every route, including `GET /v1/health`, requires:**
 
 ```
 Authorization: Bearer <token>
 ```
 
 The token is a single shared secret per endpoint (single-tenant, self-hosted by design). A mismatch is `auth_failed`.
+There is no anonymous liveness route: an unauthenticated health endpoint would double as an online token oracle, so
+the same check guards every route.
 
 ## Endpoints
 
-### `GET /v1/health` - unauthenticated
+### `GET /v1/health` - liveness + token check
 
 ```json
-{ "version": "0.1.0", "host": "box", "uptimeSec": 42, "tls": true, "before_script": true }
+{ "version": "0.1.0", "host": "box", "uptimeSec": 42, "tls": true }
 ```
 
-`tls` mirrors the runner's `ssl_enable`; `before_script` says whether the host configured setup lines (the content is
-never exposed). Neither is used for routing - both are facts for the UI.
+`tls` mirrors the runner's `ssl_enable` and is used for nothing but the scheme/TLS mismatch warning - it is a fact for
+the UI, never a routing decision. Nothing about host configuration crosses the wire: `before_script` is no longer
+reported (host setup is host business; the runner's own startup banner still prints it locally).
 
 ### `POST /v1/envs`
 
@@ -183,8 +186,7 @@ except a single retry of `net_unreachable`.
 
 No container, no chroot, no cgroups, no `ulimit`, no user separation. A command runs as the runner's own unprivileged
 user and **can read the runner's config** (token, leaf key), bind ports, or fork-bomb the host. macOS hosts are weaker
-still (no aggregate memory cap). The honest framing everywhere is "temporary workbench on your own machine" - never
-"sandbox".
+still (no aggregate memory cap).
 
 ## Self-check
 
@@ -196,10 +198,10 @@ openssl verify -CAfile ca.pem leaf.crt
 openssl x509 -in leaf.crt -noout -text | grep -A1 "Subject Alternative Name\|Key Usage"
 
 # Liveness over HTTPS (the app does not need -k: it pins the CA itself)
-curl -k https://127.0.0.1:8787/v1/health
+TOKEN=... ; curl -k -H "Authorization: Bearer $TOKEN" https://127.0.0.1:8787/v1/health
 
 # Liveness over plain HTTP (ssl_enable: 0)
-curl http://127.0.0.1:8787/v1/health
+TOKEN=... ; curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8787/v1/health
 ```
 
 If an HTTPS handshake fails, **check in that order**: `openssl verify` → `openssl x509 -text` (SAN + extensions) →

@@ -12,6 +12,8 @@ import { kSkillStore } from "../core/skills"
 import { kRunnerRegistry } from "../core/runners"
 import { kRunnerCaStore } from "../core/runner-ca"
 import { hydrateAppSettings } from "../state/settings"
+import { initLastProjectMemory } from "../state/runtime"
+import { flushLastProject } from "../core/last-project"
 import { sweepShareCache } from "../core/import-export"
 import { runProjectSweepIfDue } from "../core/project-sweeper"
 import { flushAllSessions } from "../state/chat"
@@ -26,7 +28,11 @@ class App {
     })
     // Force flush on backgrounding: backstop for the 800ms message debounce + draft/read-state persistence (turns themselves are not interrupted by backgrounding, R1-Q4)
     AppState.addEventListener("change", (state) => {
-      if (state !== "active") void flushAllSessions()
+      if (state !== "active") {
+        void flushAllSessions()
+        // same backstop for the last-working-project memory (3s/5s debounced write)
+        void flushLastProject()
+      }
     })
   }
 
@@ -45,6 +51,8 @@ class App {
       // App-level preferences (rule 31 persistence): theme / reasoning mode / font scale / auto-approve hydrate
       // from app-settings.json before the first frame paints theme-dependent UI.
       hydrateAppSettings(),
+      // Restore the last-working project (memory only - never an export item) + start recording switches
+      initLastProjectMemory(),
     ])
     // Periodic stale-cache cleanup (24h TTL): fire-and-forget, export/open staging is never blocking startup.
     sweepShareCache().catch(() => {})

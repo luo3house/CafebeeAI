@@ -52,6 +52,10 @@ export type RunnerExecEvent =
   | { t: "exit"; code: number }
   | { t: "error"; code: RunnerErrorCode; message: string }
 
+/**
+ * `/v1/health` response. The route is authenticated like every other route - a successful answer proves both liveness
+ * and a correct token. Nothing about host configuration crosses the wire (`before_script` is no longer reported).
+ */
 export interface RunnerHealth {
   /** The runner package's own version. Display only - nothing branches on it. */
   version: string
@@ -59,8 +63,6 @@ export interface RunnerHealth {
   uptimeSec: number
   /** Whether the runner is serving TLS; a mismatch with the URL scheme is worth reporting, not failing. */
   tls: boolean
-  /** Whether the runner prepends its own setup lines to every command (content is never exposed). */
-  before_script: boolean
 }
 
 /**

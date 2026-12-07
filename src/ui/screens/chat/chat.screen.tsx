@@ -23,7 +23,7 @@ import { DrawerActions } from "@react-navigation/native"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useSnapshot } from "valtio"
 import { runtime } from "../../../state/runtime"
-import { chatSessions, sessionKey, getEntry, bindConversation, setDraft, updateConversationMeta, persistNow } from "../../../state/chat"
+import { chatSessions, sessionKey, getEntry, bindConversation, ensureLandingConversationId, setDraft, updateConversationMeta, persistNow } from "../../../state/chat"
 import { kChatStore, type ChatMessage } from "../../../core/chats"
 import { kProviderRegistry } from "../../../core/providers"
 import { loadConfig } from "../../../core/config"
@@ -43,6 +43,7 @@ import { dialogCompact } from "../../components/dialog-compact"
 import { DialogButton } from "../../components/dialog-button"
 import { AppDialog } from "../../components/app-dialog"
 import { ChatInputBar } from "./chat-input-bar"
+import { useScrollToLatest } from "../../use-scroll-to-latest"
 import { MessageList } from "./message-list"
 import { InputMorePanel, type InputMoreItem } from "./input-more-panel"
 import { StreamIndicator } from "./stream-indicator"
@@ -58,6 +59,7 @@ import { consumeInitialNotificationTap, onNotificationTap, syncVisibleConversati
 import { openNotificationTarget } from "../../../state/notification-nav"
 import { SystemPromptPicker } from "./system-prompt-picker"
 import { SkillHintStrip } from "./skill-hint-strip"
+import { RunnerChipStrip } from "./runner-chip-strip"
 import type { AppNavigation } from "../../../app/app.ui.navigator"
 
 type NavProps = { navigation: AppNavigation }
@@ -120,33 +122,9 @@ export function ChatScreen({ navigation }: NavProps) {
   )
 
   const listRef = useRef<FlashListRef<ChatMessage>>(null)
-  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  /** Scroll to the latest message (inverted + reversed data: index 0/offset 0 is the newest); wait one frame so the new data commits before scrolling, no animation. An immediate jump cancels any pending delayed jump */
-  const scrollToLatest = useCallback(() => {
-    if (scrollTimerRef.current) {
-      clearTimeout(scrollTimerRef.current)
-      scrollTimerRef.current = null
-    }
-    requestAnimationFrame(() => {
-      listRef.current?.scrollToOffset({ offset: 0, animated: false })
-    })
-  }, [])
-  /** For send/regenerate: debounce 500ms before pulling to latest — the user record and the AI placeholder bubble insert in quick succession, avoiding two abrupt list jumps at that moment */
-  const scrollToLatestDelayed = useCallback(() => {
-    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current)
-    scrollTimerRef.current = setTimeout(() => {
-      scrollTimerRef.current = null
-      requestAnimationFrame(() => {
-        listRef.current?.scrollToOffset({ offset: 0, animated: false })
-      })
-    }, 500)
-  }, [])
-  useEffect(
-    () => () => {
-      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current)
-    },
-    []
-  )
+  // Rule 24 scroll semantics (immediate jump on conversation switch, 500ms-debounced jump on send/regenerate,
+  // never on focus) live in the shared hook so the chat list and the Runner CLI transcript cannot drift apart.
+  const { scrollToLatest, scrollToLatestDelayed } = useScrollToLatest(listRef)
 
   const collapseMore = useCallback(() => setMoreVisible(false), [])
   const openConversationSwitcher = useCallback(() => {
@@ -179,8 +157,8 @@ export function ChatScreen({ navigation }: NavProps) {
       let target = runtime.currentConversationId
       if (!target || !briefs.some((b) => b.conversation.id === target)) {
         if (!briefs.length) {
-          const created = await kChatStore().create(pid)
-          target = created.id
+          // single-flighted per project: overlapping landing passes must never create two empty conversations
+          target = await ensureLandingConversationId(pid)
         } else {
           target = briefs[0].conversation.id
         }
@@ -365,6 +343,15 @@ export function ChatScreen({ navigation }: NavProps) {
         navigation.navigate("GitControl", { projectId })
       },
     },
+    {
+      key: "runners",
+      icon: "server-network",
+      label: "Runners",
+      onPress: () => {
+        setMoreVisible(false)
+        if (projectId && convId) navigation.navigate("RunnerSummary", { projectId, convId })
+      },
+    },
   ]
 
   const onSend = async (text: string) => {
@@ -388,6 +375,16 @@ export function ChatScreen({ navigation }: NavProps) {
 
   const onStop = () => {
     if (projectId && convId) stopStreaming(projectId, convId)
+  }
+
+  /** Runner strip (rule 42): chip tap = the live environment's CLI; the gear opens the global Runner Summary. */
+  const openRunnerExec = () => {
+    if (!projectId || !convId) return
+    navigation.navigate("RunnerCli", { projectId, convId })
+  }
+  const openRunnerSummary = () => {
+    if (!projectId || !convId) return
+    navigation.navigate("RunnerSummary", { projectId, convId })
   }
 
   /** Stable callbacks: read fresh from the raw entry inside (never close over messages/snapshot), so MessageBubble memo holds */
@@ -504,6 +501,13 @@ export function ChatScreen({ navigation }: NavProps) {
         humanWait={humanWait}
         callbacks={callbacks}
         listRef={listRef}
+      />
+
+      <RunnerChipStrip
+        projectId={projectId ?? ""}
+        convId={convId ?? ""}
+        onOpenExec={openRunnerExec}
+        onOpenSummary={openRunnerSummary}
       />
 
       <SkillHintStrip draftKey={boundSessionKey} onComplete={onCompleteSkill} />

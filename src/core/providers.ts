@@ -21,6 +21,15 @@ export interface ProviderInput {
   headers?: Record<string, string>
 }
 
+/**
+ * True when the input carries at least one real secret value. A blank key / an all-blank header map is
+ * "nothing to store" — checking `input.headers` alone is always true (the form sends `{}`), which used to
+ * push an empty create through `SecretStore.set()` and out as a pointless `remove()` + manifest write (B1).
+ */
+function hasAnySecret(input: ProviderInput): boolean {
+  return !!input.apiKey?.trim() || Object.values(input.headers ?? {}).some((v) => !!v)
+}
+
 class ProviderRegistry {
   private providers: LLMProvider[] = []
 
@@ -63,7 +72,7 @@ class ProviderRegistry {
     }
     this.providers.push(provider)
     await this.persist()
-    if (input.apiKey || input.headers) {
+    if (hasAnySecret(input)) {
       await kSecretStore().set(provider.id, {
         apiKey: input.apiKey,
         headers: input.headers,
@@ -83,7 +92,7 @@ class ProviderRegistry {
     }
     this.providers.push(provider)
     await this.persist()
-    if (input.apiKey || input.headers) {
+    if (hasAnySecret(input)) {
       await kSecretStore().set(provider.id, {
         apiKey: input.apiKey,
         headers: input.headers,
@@ -92,6 +101,12 @@ class ProviderRegistry {
     return provider
   }
 
+  /**
+   * `input.apiKey` / `input.headers` follow the SecretStore merge contract (A3): `undefined` means "leave the
+   * stored value alone" (the Providers YAML import relies on this for the `-- DEDUCTED --` sentinel), while an
+   * explicitly supplied value replaces it — a blank key / empty map clears that field. The provider form only
+   * ever sends explicit values, and only after its secret hydration gate has passed.
+   */
   async update(id: string, input: Partial<ProviderInput>): Promise<LLMProvider | undefined> {
     const provider = this.getById(id)
     if (!provider) return undefined

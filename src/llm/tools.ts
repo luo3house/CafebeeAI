@@ -42,10 +42,18 @@ import { requestForm } from "../state/formflow"
 import { EVAL_LIMITS } from "./eval-doc"
 import { FORM_LIMITS, formatBytes, hasFileInputTag, utf8ByteLength } from "./form-doc"
 import { kRunnerRegistry } from "../core/runners"
-import { dropRunnerStaging, runnerHealth, stageRunnerDir } from "../core/runner-client"
+import { dropRunnerStaging, probeRunnerHealth, stageRunnerDir } from "../core/runner-client"
 import { commitDownload, planDownload } from "../core/runner-extract"
 import { RUNNER_LIMITS, tailOutput } from "../core/runner-protocol"
-import { prepareUpload, resolveRunner, runDownload, runExec, runUpload } from "../state/runnerflow"
+import {
+  NO_ACTIVE_RUNNER_ERROR,
+  liveBinding,
+  prepareUpload,
+  resolveRunner,
+  runDownload,
+  runExec,
+  runUpload,
+} from "../state/runnerflow"
 import { settings } from "../state/settings"
 
 export const MAX_READ_BYTES = 64 * 1024
@@ -751,39 +759,46 @@ export function buildTools(projectId: string): ToolDef[] {
     {
       name: "list_runners",
       description:
-        "List the configured remote runners: id, name, base URL, capability tags, and whether each one currently " +
-        "answers its health endpoint. Call this before any other runner_* tool - `runner_id` is how you address an " +
+        "List the remote runners that are reachable right now: id, name, base URL, capability tags, and the health " +
+        "endpoint's version/host/tls. Call this before any other runner_* tool - `runner_id` is how you address an " +
         "endpoint. Tags are descriptive only: nothing is routed automatically, the choice is yours. " +
-        "This tool never fails on a reachability problem: an unreachable runner comes back as `healthy: false` " +
-        "with the transport error in `detail`.",
+        "Each configured runner is probed in parallel (5s cap per probe) and only runners answering their health " +
+        "endpoint are listed; unreachable runners are omitted. When every configured runner is unreachable the " +
+        "result is a single explicit no-active-runner error (no name list) - an empty list never means \"nothing configured\".",
       parameters: { type: "object", properties: {} },
       execute: async (_args, ctx) => {
         if (!settings.runnerEnabled) {
-          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner (experimental)\" in Settings first." }
+          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner\" in Settings first." }
         }
         const items = kRunnerRegistry().list()
         if (!items.length) {
           return { ok: false, error: "No runner is configured. Add one in Settings > Remote Runner > Runner Management." }
         }
-        const runners = await Promise.all(
-          items.map(async (item) => {
-            const health = await runnerHealth(item, undefined, ctx.signal)
-            return {
-              id: item.id,
-              name: item.name,
-              base_url: item.baseUrl,
-              tags: item.tags,
-              healthy: health.ok,
-              ...(health.ok
-                ? {
-                    version: health.value?.version ?? "",
-                    host: health.value?.host ?? "",
-                    tls: health.value?.tls ?? false,
-                  }
-                : { detail: health.error ?? "Unreachable" }),
-            }
-          })
+        // Health-filtered list (the "list active runners" semantics): the shared probe caps each runner at 5s and
+        // cancels the request outright on timeout (no dangling socket).
+        const probes = await Promise.all(
+          items.map(async (item) => ({ item, health: await probeRunnerHealth(item, ctx.signal) }))
         )
+        const active = probes.filter((p) => p.health.ok)
+        if (!active.length) {
+          // Zero active: never an empty list (the model would misreport "nothing configured"), and never a name
+          // list either (rule 40: inactive runners are never candidates) - one shared line that says the machine
+          // is unreachable, not "you have no runner".
+          return { ok: false, error: NO_ACTIVE_RUNNER_ERROR }
+        }
+        const runners = active.map(({ item, health }) => {
+          const h = health.ok ? health.value : undefined
+          return {
+            id: item.id,
+            name: item.name,
+            base_url: item.baseUrl,
+            tags: item.tags,
+            healthy: true,
+            version: h?.version ?? "",
+            host: h?.host ?? "",
+            tls: h?.tls ?? false,
+          }
+        })
         return { ok: true, runners }
       },
     },
@@ -804,19 +819,19 @@ export function buildTools(projectId: string): ToolDef[] {
         properties: {
           project_path: { type: "string", description: "Project-relative file or directory to upload (e.g. `.` or `src`)" },
           runner_path: { type: "string", description: "Destination directory inside the runner workspace (e.g. `.` or `app`)" },
-          runner_id: { type: "string", description: "Registry id from list_runners. Omit only when exactly one runner is configured." },
+          runner_id: { type: "string", description: "Registry id from list_runners (required on every call)." },
         },
-        required: ["project_path"],
+        required: ["project_path", "runner_id"],
       },
       execute: async (args, ctx) => {
         if (!settings.runnerEnabled) {
-          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner (experimental)\" in Settings first." }
+          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner\" in Settings first." }
         }
         const projectPath = asString(args.project_path).trim() || "."
         const runnerPath = asString(args.runner_path).trim() || "."
         const runnerId = asString(args.runner_id).trim()
 
-        const resolved = resolveRunner(runnerId)
+        const resolved = await resolveRunner(runnerId, ctx.signal)
         if (!resolved.ok || !resolved.runner) return { ok: false, error: resolved.error }
         const runner = resolved.runner
 
@@ -859,8 +874,16 @@ export function buildTools(projectId: string): ToolDef[] {
           packed.files,
           ctx.signal
         )
+        // Display-only binding for the runner strip (rule 42): recorded on the tool part, stripped before the model
+        // sees the result. Attributed from the conversation's binding at settle time (this call just touched it).
+        const ref = liveBinding(projectId, ctx.convId)
         if (!result.ok) {
-          return { ok: false, error: result.error ?? "The upload failed", ...(result.cancelled ? { cancelled: true } : {}) }
+          return {
+            ok: false,
+            error: result.error ?? "The upload failed",
+            ...(result.cancelled ? { cancelled: true } : {}),
+            ...(ref ? { runnerRef: ref } : {}),
+          }
         }
         return {
           ok: true,
@@ -869,6 +892,7 @@ export function buildTools(projectId: string): ToolDef[] {
           files: result.files,
           bytes: result.bytes,
           ...(result.note ? { note: result.note } : {}),
+          ...(ref ? { runnerRef: ref } : {}),
         }
       },
     },
@@ -882,21 +906,20 @@ export function buildTools(projectId: string): ToolDef[] {
         "The runner may prepend its own setup commands to yours (you do not control them); their output is included. " +
         "Returns the exit code and the last 32 KB of output (earlier output is dropped with a marker). " +
         "Closing the connection terminates the command, so the user stopping the turn also stops it here. " +
-        "The runner provides NO isolation and NO resource limits: a command can exhaust or disturb the whole host, so " +
-        "do not start long unbounded jobs. Commands in the same environment run one at a time (they queue). " +
+        "Commands in the same environment run one at a time (they queue). " +
         "Timeout is clamped to 10-1800 seconds (default 300).",
       parameters: {
         type: "object",
         properties: {
           cmd: { type: "string", description: "Shell command to run, e.g. `npm run build` (executed through `/bin/sh -c`)" },
           timeout_s: { type: "integer", description: "Timeout in seconds (clamped to 10-1800, default 300)" },
-          runner_id: { type: "string", description: "Registry id from list_runners. Omit only when exactly one runner is configured." },
+          runner_id: { type: "string", description: "Registry id from list_runners (required on every call)." },
         },
-        required: ["cmd"],
+        required: ["cmd", "runner_id"],
       },
       execute: async (args, ctx) => {
         if (!settings.runnerEnabled) {
-          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner (experimental)\" in Settings first." }
+          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner\" in Settings first." }
         }
         const cmd = asString(args.cmd)
         if (!cmd.trim()) return { ok: false, error: "Missing required argument: cmd" }
@@ -904,12 +927,14 @@ export function buildTools(projectId: string): ToolDef[] {
         const timeoutMs = timeoutSec ? timeoutSec * 1000 : RUNNER_LIMITS.execDefaultMs
         const runnerId = asString(args.runner_id).trim()
 
-        const resolved = resolveRunner(runnerId)
+        const resolved = await resolveRunner(runnerId, ctx.signal)
         if (!resolved.ok || !resolved.runner) return { ok: false, error: resolved.error }
         const runner = resolved.runner
 
         // No approval: exec cannot touch the Project. It CAN disturb the host - the tool description says so.
         const result = await runExec(projectId, ctx.convId, runner, cmd, timeoutMs, () => {}, ctx.signal)
+        // Display-only binding for the runner strip (rule 42): on the part only, never in `result`.
+        const ref = liveBinding(projectId, ctx.convId)
         if (!result.ok) {
           return {
             ok: false,
@@ -917,6 +942,7 @@ export function buildTools(projectId: string): ToolDef[] {
             ...(result.cancelled ? { cancelled: true } : {}),
             ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
             ...(result.output ? { output: tailOutput(result.output) } : {}),
+            ...(ref ? { runnerRef: ref } : {}),
           }
         }
         return {
@@ -925,6 +951,7 @@ export function buildTools(projectId: string): ToolDef[] {
           exitCode: result.exitCode ?? 0,
           output: tailOutput(result.output ?? ""),
           ...(result.note ? { note: result.note } : {}),
+          ...(ref ? { runnerRef: ref } : {}),
         }
       },
     },
@@ -942,29 +969,32 @@ export function buildTools(projectId: string): ToolDef[] {
         properties: {
           runner_path: { type: "string", description: "File or directory inside the runner workspace (e.g. `dist`)" },
           project_dir: { type: "string", description: "Project-relative destination directory (omit for the Project root)" },
-          runner_id: { type: "string", description: "Registry id from list_runners. Omit only when exactly one runner is configured." },
+          runner_id: { type: "string", description: "Registry id from list_runners (required on every call)." },
         },
-        required: ["runner_path"],
+        required: ["runner_path", "runner_id"],
       },
       execute: async (args, ctx) => {
         if (!settings.runnerEnabled) {
-          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner (experimental)\" in Settings first." }
+          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner\" in Settings first." }
         }
         const runnerPath = asString(args.runner_path).trim()
         if (!runnerPath) return { ok: false, error: "Missing required argument: runner_path" }
         const projectDir = asString(args.project_dir).trim()
         const runnerId = asString(args.runner_id).trim()
 
-        const resolved = resolveRunner(runnerId)
+        const resolved = await resolveRunner(runnerId, ctx.signal)
         if (!resolved.ok || !resolved.runner) return { ok: false, error: resolved.error }
         const runner = resolved.runner
 
         const fetched = await runDownload(projectId, ctx.convId, runner, runnerPath, ctx.signal)
+        // Display-only binding for the runner strip (rule 42): on the part only, never in `result`.
+        const ref = liveBinding(projectId, ctx.convId)
         if (!fetched.ok || !fetched.zipPath) {
           return {
             ok: false,
             error: fetched.error ?? "The download failed",
             ...(fetched.cancelled ? { cancelled: true } : {}),
+            ...(ref ? { runnerRef: ref } : {}),
           }
         }
 
@@ -993,7 +1023,12 @@ export function buildTools(projectId: string): ToolDef[] {
         })
         if (!approved) {
           await dropRunnerStaging(stagingDir)
-          return { ok: false, rejected: true, error: "The user rejected this write request" }
+          return {
+            ok: false,
+            rejected: true,
+            error: "The user rejected this write request",
+            ...(ref ? { runnerRef: ref } : {}),
+          }
         }
 
         try {
@@ -1004,9 +1039,14 @@ export function buildTools(projectId: string): ToolDef[] {
             files: written.written,
             bytes: written.bytes,
             ...(fetched.note ? { note: fetched.note } : {}),
+            ...(ref ? { runnerRef: ref } : {}),
           }
         } catch (err: any) {
-          return { ok: false, error: `Could not write the downloaded files: ${String(err?.message ?? err)}` }
+          return {
+            ok: false,
+            error: `Could not write the downloaded files: ${String(err?.message ?? err)}`,
+            ...(ref ? { runnerRef: ref } : {}),
+          }
         } finally {
           await dropRunnerStaging(stagingDir)
         }
@@ -1014,7 +1054,7 @@ export function buildTools(projectId: string): ToolDef[] {
     },
   ]
 
-  // Rule 40: the runner is experimental and off by default, AND offering a capability that cannot run is worse than
+  // Rule 40: the runner is off by default, AND offering a capability that cannot run is worse than
   // not offering it - so the four runner tools stay out of the model's list until the switch is on and an endpoint
   // exists. Their descriptions are compile-time constants now (no injected runner/tag summary), so there is nothing
   // here that can drift away from the registry.

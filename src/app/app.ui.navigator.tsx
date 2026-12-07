@@ -27,6 +27,7 @@ import type { TextEditorParams } from "../core/text-editor"
 import { SettingsScreen } from "../ui/screens/settings/settings.screen"
 import { SettingsApprovalScreen } from "../ui/screens/settings/approval.screen"
 import { SettingsBackgroundScreen } from "../ui/screens/settings/background-notifications.screen"
+import { SettingsExperimentalScreen } from "../ui/screens/settings/experimental.screen"
 import { SettingsRunnerScreen } from "../ui/screens/settings/remote-runner.screen"
 import { ProvidersScreen } from "../ui/screens/settings/providers.screen"
 import { ProviderFormScreen } from "../ui/screens/settings/provider-form.screen"
@@ -39,9 +40,12 @@ import { ConversationsScreen } from "../ui/screens/chat/conversations.screen"
 import { ModelPickerScreen } from "../ui/screens/chat/model-picker.screen"
 import { SystemPromptsScreen } from "../ui/screens/settings/system-prompts.screen"
 import { SkillsScreen } from "../ui/screens/settings/skills.screen"
+import { SkillHubScreen } from "../ui/screens/settings/skill-hub.screen"
 import { RunnersScreen } from "../ui/screens/settings/runners.screen"
 import { RunnerFormScreen } from "../ui/screens/settings/runner-form.screen"
 import { RunnerCaScreen } from "../ui/screens/settings/runner-ca.screen"
+import { RunnerSummaryScreen } from "../ui/screens/chat/runner-summary.screen"
+import { RunnerCliScreen } from "../ui/screens/chat/runner-cli.screen"
 import { DebugScreen } from "../ui/screens/debug/debug.screen"
 import { GitControlScreen } from "../ui/screens/git/git-control.screen"
 import { GitRemoteScreen } from "../ui/screens/git/git-remote.screen"
@@ -70,6 +74,7 @@ export type RootStackParamList = {
   SettingsHome: undefined
   SettingsApproval: undefined
   SettingsBackground: undefined
+  SettingsExperimental: undefined
   SettingsRunner: undefined
   Providers: undefined
   ProviderForm: { providerId?: string } | undefined
@@ -82,9 +87,12 @@ export type RootStackParamList = {
   ModelPicker: undefined
   SystemPrompts: undefined
   Skills: undefined
+  SkillHub: undefined
   Runners: undefined
   RunnerForm: { runnerId?: string } | undefined
   RunnerCa: undefined
+  RunnerSummary: { projectId: string; convId: string }
+  RunnerCli: { projectId: string; convId: string }
   Debug: undefined
   GitControl: { projectId: string }
   GitRemote: { projectId: string }
@@ -191,6 +199,7 @@ export function RootNavigator() {
         <Stack.Screen name="SettingsApproval" component={SettingsApprovalScreen} options={{ title: "Approval" }} />
         <Stack.Screen name="SettingsBackground" component={SettingsBackgroundScreen} options={{ title: "Background & Notifications" }} />
         <Stack.Screen name="SettingsRunner" component={SettingsRunnerScreen} options={{ title: "Remote Runner" }} />
+        <Stack.Screen name="SettingsExperimental" component={SettingsExperimentalScreen} options={{ title: "Experimental" }} />
         <Stack.Screen name="Providers" component={ProvidersScreen} options={{ title: "Providers" }} />
         <Stack.Screen name="ProviderForm" component={ProviderFormScreen} options={{ title: "Provider Setup" }} />
         <Stack.Screen name="About" component={AboutScreen} options={{ title: "About" }} />
@@ -202,9 +211,12 @@ export function RootNavigator() {
         <Stack.Screen name="ModelPicker" component={ModelPickerScreen} options={{ title: "Select Provider / Model" }} />
         <Stack.Screen name="SystemPrompts" component={SystemPromptsScreen} options={{ title: "System Prompts" }} />
         <Stack.Screen name="Skills" component={SkillsScreen} options={{ title: "Skills" }} />
+        <Stack.Screen name="SkillHub" component={SkillHubScreen} options={{ title: "Skill Hub" }} />
         <Stack.Screen name="Runners" component={RunnersScreen} options={{ title: "Runner Management" }} />
         <Stack.Screen name="RunnerForm" component={RunnerFormScreen} options={{ title: "Runner" }} />
         <Stack.Screen name="RunnerCa" component={RunnerCaScreen} options={{ title: "Runner CA" }} />
+        <Stack.Screen name="RunnerSummary" component={RunnerSummaryScreen} options={{ title: "Runner Summary" }} />
+        <Stack.Screen name="RunnerCli" component={RunnerCliScreen} options={{ title: "Runner CLI" }} />
         <Stack.Screen name="Debug" component={DebugScreen} options={{ title: "Debug" }} />
         <Stack.Screen name="GitControl" component={GitControlScreen} options={{ title: "Git" }} />
         <Stack.Screen name="GitRemote" component={GitRemoteScreen} options={{ title: "Remote" }} />

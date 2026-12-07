@@ -1,0 +1,26 @@
+{
+  "name": "react-native-netaddrs",
+  "version": "0.1.0",
+  "description": "Enumerate the device's network interface addresses (name / address / family) for the CafebeeAI file server address list",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "react-native": "src/index.ts",
+  "codegenConfig": {
+    "name": "netaddrsSpec",
+    "type": "modules",
+    "jsSrcsDir": "src",
+    "android": {
+      "javaPackageName": "com.cafebeeai.netaddrs"
+    }
+  },
+  "peerDependencies": {
+    "react": "*",
+    "react-native": "*"
+  },
+  "keywords": [
+    "react-native",
+    "network",
+    "addresses"
+  ],
+  "license": "MIT"
+}
