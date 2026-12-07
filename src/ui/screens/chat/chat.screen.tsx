@@ -60,7 +60,6 @@ import { openNotificationTarget } from "../../../state/notification-nav"
 import { SystemPromptPicker } from "./system-prompt-picker"
 import { SkillHintStrip } from "./skill-hint-strip"
 import { RunnerChipStrip } from "./runner-chip-strip"
-import type { RunnerRefSummaryItem } from "../../../state/runnerflow"
 import type { AppNavigation } from "../../../app/app.ui.navigator"
 
 type NavProps = { navigation: AppNavigation }
@@ -344,6 +343,15 @@ export function ChatScreen({ navigation }: NavProps) {
         navigation.navigate("GitControl", { projectId })
       },
     },
+    {
+      key: "runners",
+      icon: "server-network",
+      label: "Runners",
+      onPress: () => {
+        setMoreVisible(false)
+        if (projectId && convId) navigation.navigate("RunnerSummary", { projectId, convId })
+      },
+    },
   ]
 
   const onSend = async (text: string) => {
@@ -369,16 +377,9 @@ export function ChatScreen({ navigation }: NavProps) {
     if (projectId && convId) stopStreaming(projectId, convId)
   }
 
-  /** Runner strip (rule 42): chip tap = the live environment's CLI; a historical environment only gets guidance. */
-  const openRunnerExec = (item: RunnerRefSummaryItem) => {
+  /** Runner strip (rule 42): chip tap = the live environment's CLI; the gear opens the global Runner Summary. */
+  const openRunnerExec = () => {
     if (!projectId || !convId) return
-    if (!item.live) {
-      showNotice(
-        "That environment is no longer this conversation's runner environment. Ask the model to use that runner again, then retry.",
-        { title: "Runner environment" }
-      )
-      return
-    }
     navigation.navigate("RunnerCli", { projectId, convId })
   }
   const openRunnerSummary = () => {

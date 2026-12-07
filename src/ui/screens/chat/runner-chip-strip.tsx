@@ -1,14 +1,11 @@
 /**
  * Conversation runner strip (rule 42): one horizontal row of environment chips between the message list and the
- * input area (same slot family as the skill hint strip; zero height when there is nothing to show). Each chip is the
- * FIRST SIX CHARACTERS of an environment id this conversation has touched, keyed (runnerId, envId), newest
- * association first with the LIVE environment pinned to the top. The data comes from the tool parts' display-only
- * `runnerRef` (rule 42) unioned with `runnerflow`'s live binding, recomputed on a 5s-debounce / 8s-maxWait gate -
- * a summary of involvement, not telemetry, so slow coalescing is deliberate.
- * Chip tap = the row's [Exec] semantics (live -> Runner CLI page, historical -> guidance notice); the gear at the
- * right end opens the vertical Runner Summary page. This FC subscribes on its own (ChatScreen must stay off the
- * message-flush path) and recomputes immediately on mount / conversation switch / focus, so a runner added in
- * Settings appears without waiting for a message flush (the registry is not a valtio store).
+ * input area (same slot family as the skill hint strip; zero height when there is nothing to show). The data is the
+ * CONVERSATION'S IN-MEMORY LIVE ENVIRONMENT only (2026-11-28 rework) - typically 0 or 1 chip, the first six
+ * characters of the environment id - and nothing historical: the tool parts' `runnerRef` is ToolDetail display only
+ * and is never scanned here. Chip tap = the Runner CLI for this conversation's environment; the gear at the right
+ * end opens the GLOBAL Runner Summary (every session's live environment). This FC subscribes on its own (ChatScreen
+ * must stay off the message-flush path); `runnerflow` publishes are low-frequency, so there is no coalescing gate.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react"
 import { ScrollView, StyleSheet, View } from "react-native"
@@ -16,83 +13,42 @@ import { useFocusEffect } from "@react-navigation/native"
 import { IconButton, Text, useTheme } from "react-native-paper"
 import { subscribe } from "valtio"
 import { fs } from "../../../app/app.ui.theme"
-import { chatSessions, getEntry } from "../../../state/chat"
-import { liveBinding, runnerflow, summarizeRunnerRefs, type RunnerRefSummaryItem } from "../../../state/runnerflow"
-import { settings } from "../../../state/settings"
-import { kRunnerRegistry } from "../../../core/runners"
-import type { ChatMessage } from "../../../core/chats"
+import { liveBinding, runnerflow } from "../../../state/runnerflow"
+import type { RunnerRef } from "../../../core/chats"
 import { TagButton } from "../../components/tag-button"
-
-/** Summary refresh coalescing (the agreed spec): trailing 5s, no update waits longer than 8s. */
-const DEBOUNCE_MS = 5000
-const MAX_WAIT_MS = 8000
 
 export interface RunnerChipStripProps {
   projectId: string
   convId: string
-  onOpenExec: (item: RunnerRefSummaryItem) => void
+  /** Chip tap: the Runner CLI for this conversation's live environment */
+  onOpenExec: () => void
+  /** Gear: the global Runner Summary (all sessions' live environments) */
   onOpenSummary: () => void
 }
 
 export function RunnerChipStrip({ projectId, convId, onOpenExec, onOpenSummary }: RunnerChipStripProps) {
   const theme = useTheme()
-  const [items, setItems] = useState<RunnerRefSummaryItem[]>([])
-  const [visible, setVisible] = useState(false)
+  const [binding, setBinding] = useState<RunnerRef | null>(null)
 
   const compute = useCallback(() => {
-    const enabled = settings.runnerEnabled && kRunnerRegistry().isUsable()
-    if (!enabled || !projectId || !convId) {
-      setItems([])
-      setVisible(false)
-      return
-    }
-    const messages = (getEntry(projectId, convId)?.messages ?? []) as ChatMessage[]
-    const next = summarizeRunnerRefs(messages, liveBinding(projectId, convId))
-    setItems(next)
-    setVisible(next.length > 0)
+    setBinding(projectId && convId ? liveBinding(projectId, convId) : null)
   }, [projectId, convId])
   const computeRef = useRef(compute)
   computeRef.current = compute
 
-  // Fresh compute on mount / conversation switch; later refreshes ride the coalescing gate below.
+  // Fresh compute on mount / conversation switch; later updates ride `runnerflow` publishes (env create/close).
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null
-    let lastFire = 0
-    const fire = () => {
-      if (timer) {
-        clearTimeout(timer)
-        timer = null
-      }
-      lastFire = Date.now()
-      computeRef.current()
-    }
-    const schedule = () => {
-      const since = Date.now() - lastFire
-      if (since >= MAX_WAIT_MS) {
-        fire()
-        return
-      }
-      if (timer) clearTimeout(timer)
-      timer = setTimeout(fire, Math.min(DEBOUNCE_MS, MAX_WAIT_MS - since))
-    }
-    const unsubMessages = subscribe(chatSessions, schedule)
-    const unsubFlow = subscribe(runnerflow, schedule)
-    fire()
-    return () => {
-      unsubMessages()
-      unsubFlow()
-      if (timer) clearTimeout(timer)
-    }
+    computeRef.current()
+    return subscribe(runnerflow, () => computeRef.current())
   }, [projectId, convId])
 
-  // Focus return: the registry is non-reactive (a runner added in Settings must appear without a message flush).
   useFocusEffect(
     useCallback(() => {
       computeRef.current()
     }, [])
   )
 
-  if (!visible) return null
+  if (!binding) return null
 
   return (
     <View style={styles.wrap}>
@@ -107,14 +63,7 @@ export function RunnerChipStrip({ projectId, convId, onOpenExec, onOpenSummary }
         style={styles.scroll}
         contentContainerStyle={styles.row}
       >
-        {items.map((item) => (
-          <TagButton
-            key={`${item.runnerId}:${item.envId}`}
-            label={item.envId.slice(0, 6)}
-            tone="neutral"
-            onPress={() => onOpenExec(item)}
-          />
-        ))}
+        <TagButton label={binding.envId.slice(0, 6)} tone="neutral" onPress={onOpenExec} />
       </ScrollView>
       <IconButton icon="cog-outline" size={16} style={styles.gear} onPress={onOpenSummary} />
     </View>

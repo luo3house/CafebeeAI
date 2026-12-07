@@ -19,7 +19,7 @@
  * prescript to re-run, rebuilding an environment is cheap.
  */
 import { proxy } from "valtio"
-import type { ChatMessage, RunnerRef } from "../core/chats"
+import type { RunnerRef } from "../core/chats"
 import { kRunnerRegistry, type RunnerRecord } from "../core/runners"
 import {
   dropRunnerStaging,
@@ -418,27 +418,30 @@ export function runDownload(
   })
 }
 
-/** Explicit "Reset environment" (UI) / conversation cleanup: release on the runner, then forget it locally. */
-export async function releaseEnv(projectId: string, convId: string): Promise<void> {
+/**
+ * Close an environment (rule 42's "Close"): a FORCE close, available at any time. Drops the in-memory record
+ * immediately and fires ONE `/v1/release` at the runner WITHOUT awaiting it (errors are swallowed - the host may be
+ * offline, and its idle TTL reclaims the environment anyway). A model turn mid-exec keeps running against the
+ * (dying) environment; its next tool call simply creates a fresh one - that is the force semantics.
+ */
+export function closeEnvironment(projectId: string, convId: string): void {
   const key = keyOf(projectId, convId)
   const entry = envs.get(key)
   forget(key)
-  if (!entry) return
-  await releaseOnRunner(entry.runnerId, entry.envId)
+  if (entry) void releaseOnRunner(entry.runnerId, entry.envId)
 }
 
-/** Conversation deleted: release its environment (fire-and-forget, never blocks the delete). */
+/** Conversation deleted: close its environment (fire-and-forget, never blocks the delete). */
 export function releaseForConversation(projectId: string, convId: string): void {
-  void releaseEnv(projectId, convId)
+  closeEnvironment(projectId, convId)
 }
 
-/** Project deleted: drop every environment belonging to it. */
+/** Project deleted: close every environment belonging to it. */
 export function releaseForProject(projectId: string): void {
   const prefix = `${projectId}:`
   for (const key of [...envs.keys()]) {
     if (!key.startsWith(prefix)) continue
-    const convId = key.slice(prefix.length)
-    void releaseEnv(projectId, convId)
+    closeEnvironment(projectId, key.slice(prefix.length))
   }
 }
 
@@ -511,43 +514,32 @@ export function runUserExec(
   })
 }
 
-/** One (runner, environment) pair the conversation has touched - the runner strip chips and the summary list. */
-export interface RunnerRefSummaryItem {
+/** One in-memory live environment - the runner strip chip (own conversation) and the global summary list. */
+export interface LiveEnvItem {
+  projectId: string
+  convId: string
   runnerId: string
   envId: string
-  /** Most recent association (message createdAt); 0 = known only from the live binding */
-  lastAt: number
-  /** This is the conversation's live environment right now */
-  live: boolean
+  createdAt: number
 }
 
 /**
- * Conversation -> involved runner environments (rule 42): scans the persisted tool parts for their display-only
- * `runnerRef` and unions the live binding, so the current environment always has a chip even when every record
- * predates the field (old conversations contribute nothing - graceful, not a hole). Keyed by (runnerId, envId),
- * newest association first, the live one pinned to the top.
+ * Every conversation's LIVE environment right now (rule 42, 2026-11-28 rework): the summary is the in-memory
+ * active set, nothing historical - the tool parts' `runnerRef` is ToolDetail display only and is never scanned
+ * here. Keyed by (projectId, convId), one environment per conversation.
  */
-export function summarizeRunnerRefs(messages: ChatMessage[], live: RunnerRef | null): RunnerRefSummaryItem[] {
-  const map = new Map<string, RunnerRefSummaryItem>()
-  for (const msg of messages) {
-    const parts = Array.isArray(msg.parts) ? msg.parts : []
-    for (const part of parts) {
-      if (part.type !== "tool_call") continue
-      const ref = part.runnerRef
-      if (!ref || typeof ref.runnerId !== "string" || typeof ref.envId !== "string" || !ref.envId) continue
-      const key = `${ref.runnerId}:${ref.envId}`
-      const at = typeof msg.createdAt === "number" ? msg.createdAt : 0
-      const found = map.get(key)
-      if (found) found.lastAt = Math.max(found.lastAt, at)
-      else map.set(key, { runnerId: ref.runnerId, envId: ref.envId, lastAt: at, live: false })
-    }
+export function listLiveEnvs(): LiveEnvItem[] {
+  const out: LiveEnvItem[] = []
+  for (const [key, entry] of envs) {
+    const sep = key.indexOf(":")
+    if (sep < 0) continue
+    out.push({
+      projectId: key.slice(0, sep),
+      convId: key.slice(sep + 1),
+      runnerId: entry.runnerId,
+      envId: entry.envId,
+      createdAt: entry.createdAt,
+    })
   }
-  const out = [...map.values()]
-  if (live) {
-    const found = map.get(`${live.runnerId}:${live.envId}`)
-    if (found) found.live = true
-    else out.unshift({ runnerId: live.runnerId, envId: live.envId, lastAt: 0, live: true })
-  }
-  out.sort((a, b) => (a.live === b.live ? b.lastAt - a.lastAt : a.live ? -1 : 1))
   return out
 }
