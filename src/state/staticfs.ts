@@ -9,6 +9,7 @@
  */
 import { proxy } from "valtio"
 import StaticServer, { STATES, getActiveServerId } from "@dr.pogodin/react-native-static-server"
+import { getNetworkAddresses } from "react-native-netaddrs"
 import { projectRoot, projectDir, normalizeProjectRelPath } from "../core/projects"
 import { statOf } from "../core/fs"
 import { loadConfig, setPreferences, type StaticFsSpec } from "../core/config"
@@ -16,15 +17,20 @@ import { loadConfig, setPreferences, type StaticFsSpec } from "../core/config"
 export type FsNetMode = "local" | "any"
 export type FsStatus = "off" | "starting" | "running" | "stopping"
 
+/** One row of the File Server page's address list; `name` is the interface name ("" for the loopback row). */
+export type FsAddress = { name: string; url: string }
+
 export const staticFs = proxy<{
   status: FsStatus
   projectId: string | null
-  origin: string
+  loopback: boolean
+  addresses: FsAddress[]
   port: number
 }>({
   status: "off",
   projectId: null,
-  origin: "",
+  loopback: false,
+  addresses: [],
   port: 0,
 })
 
@@ -41,7 +47,8 @@ let server: StaticServer | null = null
 function resetFsState(): void {
   staticFs.status = "off"
   staticFs.projectId = null
-  staticFs.origin = ""
+  staticFs.loopback = false
+  staticFs.addresses = []
   staticFs.port = 0
 }
 
@@ -83,6 +90,29 @@ export function resolveFsDir(projectId: string): string {
 
 export function isFsServing(projectId: string): boolean {
   return staticFs.status === "running" && staticFs.projectId === projectId
+}
+
+let addrSeq = 0
+
+/**
+ * Rebuild the address list (running server only). "any" binds the IPv4 wildcard, so the list is the
+ * device's external IPv4 addresses - one row per interface, sorted by interface name; "local" binds
+ * loopback only and builds its single row directly (loopback is filtered out of the native
+ * enumeration on purpose). Stale refreshes (state changed under us) drop via a sequence counter.
+ */
+export async function refreshFsAddresses(): Promise<void> {
+  if (staticFs.status !== "running") return
+  const seq = ++addrSeq
+  if (staticFs.loopback) {
+    staticFs.addresses = [{ name: "", url: `http://127.0.0.1:${staticFs.port}` }]
+    return
+  }
+  const all = await getNetworkAddresses()
+  if (seq !== addrSeq) return
+  staticFs.addresses = all
+    .filter((a) => a.family === "IPv4")
+    .sort((a, b) => a.name.localeCompare(b.name) || a.address.localeCompare(b.address))
+    .map((a) => ({ name: a.name, url: `http://${a.address}:${staticFs.port}` }))
 }
 
 /** Per-project preferences; a missing persisted port becomes a fresh random one (the screen pre-fills it). */
@@ -129,10 +159,17 @@ export async function startFs(projectId: string, port: number, netMode: FsNetMod
   }
   staticFs.status = "starting"
   staticFs.projectId = projectId
+  staticFs.loopback = netMode !== "any"
+  // Explicit bind address in BOTH modes (rule 33): "any" binds the IPv4 WILDCARD - every interface - which
+  // is what the multi-address list promises. The library's nonLocal auto-pick resolves ONE external IP and
+  // binds just that (silently falling back to 127.0.0.1 when enumeration fails), so other interfaces could
+  // not connect; an explicit hostname overrides nonLocal (library README), and start()'s origin
+  // ("http://0.0.0.0:<port>") is discarded - the address list is enumerated app-side (RN JS has no
+  // IP enumeration API).
   const inst = new StaticServer({
     fileDir: dir,
     port,
-    nonLocal: netMode === "any",
+    hostname: netMode === "any" ? "0.0.0.0" : "127.0.0.1",
     stopInBackground: false,
     extraConfig: SERVE_EXTRA_CONFIG,
   })
@@ -144,11 +181,11 @@ export async function startFs(projectId: string, port: number, netMode: FsNetMod
     }
   })
   try {
-    const origin = await inst.start()
+    await inst.start()
     server = inst
     staticFs.status = "running"
-    staticFs.origin = origin
     staticFs.port = inst.port
+    await refreshFsAddresses()
   } catch (err: any) {
     server = null
     resetFsState()

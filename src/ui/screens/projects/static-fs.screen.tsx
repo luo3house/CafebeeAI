@@ -1,13 +1,16 @@
 /**
  * File Server page: explicit start/stop of the static HTTP server for ONE project directory (single global slot).
- * All configuration (port / Random / local-AnyIP) locks while this project's server is running - stop, edit, start.
+ * All configuration (port / Random / network mode) locks while this project's server is running - stop, edit, start.
  * Starting while another project occupies the slot goes through a confirm dialog (stop the other, then start).
- * Address area appears only while running (AnyIP's address cannot be known before start); Copy uses bare Clipboard
- * (the OS shows its own confirmation), Open in browser uses Linking with a problem-notice fallback.
+ * Address area appears only while running: "any" binds the IPv4 wildcard and lists the device's external IPv4
+ * addresses (one row per interface, enumerated app-side - the library would bind a single auto-picked IP),
+ * "local" shows the loopback URL. A row tap copies the URL (bare Clipboard - the OS shows its own
+ * confirmation); the row-end icon opens it via Linking with a problem-notice fallback.
  */
 import React, { useCallback, useEffect, useState } from "react"
-import { Clipboard, Linking, ScrollView, StyleSheet, Text, View } from "react-native"
+import { AppState, Clipboard, Linking, ScrollView, StyleSheet, Text, View } from "react-native"
 import { Button, Divider, Icon, RadioButton, TextInput, useTheme } from "react-native-paper"
+import { useFocusEffect } from "@react-navigation/native"
 import type { NativeStackScreenProps } from "@react-navigation/native-stack"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useSnapshot } from "valtio"
@@ -23,6 +26,7 @@ import {
   saveFsPrefs,
   startFs,
   stopFs,
+  refreshFsAddresses,
   randomFsPort,
   isValidFsPort,
   type FsNetMode,
@@ -78,6 +82,21 @@ export function StaticFsScreen({ navigation, route }: Props) {
       alive = false
     }
   }, [projectId])
+
+  // Address list (rule 33): re-enumerate on focus and on app resume while this project's server runs -
+  // interfaces change under a running server (Wi-Fi <-> hotspot / VPN). No polling, no network listener.
+  useFocusEffect(
+    useCallback(() => {
+      if (runningHere) void refreshFsAddresses()
+    }, [runningHere])
+  )
+
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "active" && runningHere) void refreshFsAddresses()
+    })
+    return () => sub.remove()
+  }, [runningHere])
 
   const commitPort = useCallback(
     (text: string) => {
@@ -198,13 +217,13 @@ export function StaticFsScreen({ navigation, route }: Props) {
       <Text style={[styles.sectionTitle, { color: theme.colors.onSurface, fontSize: fs(theme, 14) }]}>Network</Text>
       <RadioButton.Group onValueChange={onModeChange} value={netMode}>
         <RadioButton.Item style={styles.radioRow} disabled={locked} label="Local only (127.0.0.1)" value="local" />
-        <RadioButton.Item style={styles.radioRow} disabled={locked} label="Any IP (local network)" value="any" />
+        <RadioButton.Item style={styles.radioRow} disabled={locked} label="All interfaces (local network)" value="any" />
       </RadioButton.Group>
       {netMode === "any" ? (
         <View style={styles.warnRow}>
           <Icon source="alert-outline" size={16} color={theme.colors.error} />
           <Text style={[styles.warnText, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 12) }]}>
-            Files will be exposed to your local network.
+            Files will be exposed to every network this device is connected to (Wi-Fi, hotspot, VPN, mobile data).
           </Text>
         </View>
       ) : null}
@@ -234,28 +253,35 @@ export function StaticFsScreen({ navigation, route }: Props) {
 
       <Text style={[styles.sectionTitle, { color: theme.colors.onSurface, fontSize: fs(theme, 14) }]}>Address</Text>
       {runningHere ? (
-        <View>
-          <View style={[styles.originBox, { backgroundColor: theme.colors.surfaceVariant }]}>
-            <Text selectable style={[styles.originText, { color: theme.colors.onSurface, fontSize: fs(theme, 13) }]} numberOfLines={1}>
-              {snap.origin}
-            </Text>
+        snap.addresses.length > 0 ? (
+          <View style={styles.addrList}>
+            {snap.addresses.map((a) => (
+              <AppPressable key={`${a.name}|${a.url}`} onPress={() => Clipboard.setString(a.url)}>
+                <View style={[styles.addrRow, { backgroundColor: theme.colors.surfaceVariant }]}>
+                  <Text style={[styles.addrText, { color: theme.colors.onSurface, fontSize: fs(theme, 13) }]} numberOfLines={1}>
+                    {a.name ? <Text style={{ color: theme.colors.onSurfaceVariant }}>{`${a.name} · `}</Text> : null}
+                    <Text style={{ fontFamily: "monospace" }}>{a.url}</Text>
+                  </Text>
+                  {/* Inner responder: the row tap copies, this icon opens (same pattern as the files list row menu). */}
+                  <AppPressable
+                    hitSlop={8}
+                    onPress={() => {
+                      void Linking.openURL(a.url).catch(() => showNotice("No app can open this address.", { title: "Open failed" }))
+                    }}
+                  >
+                    <View style={styles.addrOpen}>
+                      <Icon source="open-in-new" size={18} color={theme.colors.onSurfaceVariant} />
+                    </View>
+                  </AppPressable>
+                </View>
+              </AppPressable>
+            ))}
           </View>
-          <View style={styles.actionRow}>
-            <Button compact mode="outlined" icon="content-copy" onPress={() => Clipboard.setString(snap.origin)}>
-              Copy address
-            </Button>
-            <Button
-              compact
-              mode="outlined"
-              icon="open-in-new"
-              onPress={() => {
-                void Linking.openURL(snap.origin).catch(() => showNotice("No app can open this address.", { title: "Open failed" }))
-              }}
-            >
-              Open in browser
-            </Button>
-          </View>
-        </View>
+        ) : (
+          <Text style={[styles.stoppedHint, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 13) }]}>
+            No external address is available right now.
+          </Text>
+        )
       ) : (
         <Text style={[styles.stoppedHint, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 13) }]}>
           Start the server to get the address
@@ -304,8 +330,9 @@ const styles = StyleSheet.create({
   rootText: { flex: 1, fontFamily: "monospace" },
   warnRow: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 4 },
   warnText: { flex: 1 },
-  originBox: { borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10 },
-  originText: { fontFamily: "monospace" },
-  actionRow: { flexDirection: "row", gap: 10, marginTop: 10 },
+  addrList: { gap: 8 },
+  addrRow: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10 },
+  addrText: { flex: 1 },
+  addrOpen: { padding: 2 },
   stoppedHint: { marginTop: 2 },
 })
