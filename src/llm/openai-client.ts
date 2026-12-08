@@ -285,6 +285,9 @@ export function streamChatCompletion(req: StreamRequest): Promise<StreamOutcome>
       if (settled) return
       settled = true
       clearIdle()
+      // Retry-suppression tag: a send that already streamed ≥1 SSE chunk is never resent upstream (the caller
+      // keeps the partial output + a failure record). chunkCount counts parsed `data:` payloads only.
+      if (acc.chunkCount > 0) (err as Error & { hadSse?: boolean }).hadSse = true
       reject(err)
     }
 

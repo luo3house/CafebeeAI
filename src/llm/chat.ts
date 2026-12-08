@@ -24,6 +24,7 @@ import {
   postJSON,
   type AccumulatedToolCall,
   type StreamHandlers,
+  type StreamOutcome,
   type WireMessage,
   type WireTool,
 } from "./openai-client"
@@ -46,9 +47,9 @@ import { cancelWriteConfirmationsFor, hasPendingWriteFor } from "../state/toolfl
 import { notifyTurnFinished } from "../state/notifications"
 import { settings, effectiveNudgeText } from "../state/settings"
 
-/** Max model-call steps within one answer (tool-loop cap); the list→search→read→edit tool chain takes many steps, so leave generous headroom */
-const MAX_STEPS = 15
-/** Rule 41 (experimental auto-nudge): max follow-up prompts per attempt when the model stays silent after tool results (reset per retry attempt) */
+/** Max model-call steps within one answer (tool-loop cap); long reasoning / runner workflows run many steps, so leave generous headroom */
+const MAX_STEPS = 2000
+/** Rule 41 (experimental auto-nudge): max follow-up prompts per turn when the model stays silent after tool results */
 const MAX_NUDGES = 2
 
 /**
@@ -219,8 +220,13 @@ function isAbortError(err: any): boolean {
   return err?.name === "AbortError" || /abort/i.test(String(err?.message ?? err))
 }
 
-/** At most 3 attempts inside one generation (the first included); 4xx and user stops are never retried; request-level timeouts count as retryable network errors */
-const MAX_ATTEMPTS = 3
+/**
+ * Max sends of ONE model request (the first included): a failed send is resent in place against the same `wire`
+ * (tool results already live there - tools are never replayed and generated output is never cleared).
+ * 4xx and user stops are never retried; request-level timeouts count as retryable network errors;
+ * a send that already streamed ≥1 SSE chunk is never resent (partial output + failure record).
+ */
+const MAX_SENDS = 3
 const INTERRUPTED_TEXT = "Interrupted by user"
 /** Backfill text for unfinished tools on stop/preempt (en-US; later turns' toWireMessages carry it to the model) */
 const INTERRUPT_TOOL_ERROR = "user_cancelled: The user has interrupted this operation."
@@ -264,11 +270,14 @@ export function stopStreaming(projectId: string, convId: string) {
 }
 
 function isRetryableError(err: any): boolean {
+  // A send that already streamed ≥1 SSE chunk is never resent: keep the partial output + a failure record
+  // instead of regenerating over it (err.hadSse is tagged in openai-client's fail()).
+  if (err?.hadSse) return false
   const status = typeof err?.status === "number" ? err.status : undefined
   if (status !== undefined) return status === 408 || status === 429 || status >= 500
   const msg = String(err?.message ?? err)
   if (err?.name === "AbortError" || /abort/i.test(msg)) return false
-  // Network drop / empty stream / decode error / request-level timeout (LLMIdleTimeoutError): bounded retry allowed
+  // Network drop / empty stream / request-level timeout (LLMIdleTimeoutError): in-place resend allowed within the send budget
   return true
 }
 
@@ -471,19 +480,86 @@ export async function runAssistantTurn(
   const tools = buildTools(projectId)
   const wireTools = toWireTools(tools)
   const toolsByName = new Map<string, ToolDef>(tools.map((t) => [t.name, t] as const))
-  // Project AGENTS.md is read ONCE at turn start (shared by every retry attempt - stable context within the turn; rule 37)
+  // Project AGENTS.md is read ONCE at turn start (shared by every model request / in-place resend - stable context within the turn; rule 37)
   const agentsMd = await readProjectAgentsMd(projectId)
 
-  /** A single attempt: the complete multi-step tool loop; failures/exceptions are thrown to the outer retry loop for classification */
-  const consumeOnce = async (): Promise<"done" | "stopped"> => {
+  /** The complete multi-step tool loop for one turn; failures are classified at the turn wrap-up. Every model
+   * request goes through sendModelRequest (in-place resends against the same `wire` - tools are never replayed). */
+  const consumeOnce = async (): Promise<"done" | "stopped" | "steps_exceeded"> => {
     const wire: WireMessage[] = [
       // AGENTS.md injection sits before the system prompt - network layer only, never part of opts.messages/history
       ...(agentsMd ? [projectAgentsWireMessage(agentsMd)] : []),
       { role: "system", content: system?.trim() ? system : DEFAULT_SYSTEM_PROMPT },
       ...toWireMessages(opts.messages),
     ]
+    let nudgesUsed = 0
 
-    for (let step = 0, nudgesUsed = 0; step < MAX_STEPS; step++) {
+    /**
+     * One model request = up to MAX_SENDS sends of the SAME `wire` (tool results already live there, so a resend
+     * never replays tools and never clears generated output). A failed send is resent in place within the budget
+     * unless it already streamed ≥1 SSE chunk (hadSse -> partial output + failure record, never a resend); a truly
+     * empty reply is resent in place too and keeps the "Empty response" verdict once the budget is gone.
+     * Returns "nudge" when rule 41 pushed a follow-up message into `wire` (the next step sends it).
+     */
+    const sendModelRequest = async (
+      handlers: StreamHandlers
+    ): Promise<{ kind: "outcome"; outcome: StreamOutcome } | { kind: "nudge" } | { kind: "stopped" }> => {
+      for (let sends = 1; ; sends++) {
+        if (entry.stopped || myTurn !== handle.seq) return { kind: "stopped" }
+        let outcome: StreamOutcome
+        try {
+          // The request-level idle watchdog lives inside openai-client (resets on any bytes); stop = AbortError, silence = LLMIdleTimeoutError
+          outcome = await streamChatCompletion({
+            provider,
+            model,
+            messages: wire,
+            tools: wireTools,
+            handlers,
+            signal: abort.signal,
+          })
+        } catch (err: any) {
+          if (isAbortError(err) || entry.stopped) return { kind: "stopped" }
+          console.log("[chat] send", sends, "failed:", err?.name, String(err?.message ?? err))
+          if (sends >= MAX_SENDS || !isRetryableError(err)) {
+            const e: any = err instanceof Error ? err : new Error(String(err))
+            e.sendsUsed = sends
+            throw e
+          }
+          // Backoff before the in-place resend (interruptible: stop/preempt aborts the wait on the next check)
+          await delay(300 * sends)
+          continue
+        }
+        if (entry.stopped || myTurn !== handle.seq) return { kind: "stopped" }
+
+        const calls: AccumulatedToolCall[] = outcome.toolCalls
+        const hasVisibleText = outcome.text.trim().length > 0
+        const hasThinking = outcome.reasoning.trim().length > 0
+        if (calls.length === 0 && !hasVisibleText) {
+          // Experimental auto-nudge (rule 41): no visible text right after tool results -> send the follow-up
+          // prompt and keep the loop going (wire-layer only, never history), at most MAX_NUDGES per turn.
+          if (toolParts.size > 0 && settings.experimentalAutoNudge && nudgesUsed < MAX_NUDGES) {
+            nudgesUsed++
+            wire.push({ role: "user", content: effectiveNudgeText() })
+            return { kind: "nudge" }
+          }
+          if (!hasThinking) {
+            // A truly empty reply is a protocol violation at ANY step (including after tools): resend the same
+            // request within the send budget and keep the "Empty response" verdict once it is gone. Judged on
+            // THIS response only (earlier steps' tool cards are not an answer) and never a finished answer.
+            if (sends >= MAX_SENDS) {
+              const e: any = new Error("Empty response: the server ended the stream without returning any text or tool calls")
+              e.sendsUsed = sends
+              throw e
+            }
+            await delay(300 * sends)
+            continue
+          }
+        }
+        return { kind: "outcome", outcome }
+      }
+    }
+
+    for (let step = 0; step < MAX_STEPS; step++) {
       if (entry.stopped) return "stopped"
 
       const handlers: StreamHandlers = {
@@ -497,42 +573,15 @@ export async function runAssistantTurn(
         },
       }
 
-      let outcome
-      try {
-        // The request-level idle watchdog lives inside openai-client (resets on any bytes); stop = AbortError, silence = LLMIdleTimeoutError
-        outcome = await streamChatCompletion({
-          provider,
-          model,
-          messages: wire,
-          tools: wireTools,
-          handlers,
-          signal: abort.signal,
-        })
-      } catch (err: any) {
-        if (isAbortError(err) || entry.stopped) return "stopped"
-        throw err
-      }
-      if (entry.stopped) return "stopped"
+      const res = await sendModelRequest(handlers)
+      if (res.kind === "stopped") return "stopped"
+      if (res.kind === "nudge") continue // rule 41 follow-up: the nudge message is already inside `wire`
+      const outcome = res.outcome
 
       const calls: AccumulatedToolCall[] = outcome.toolCalls
       if (calls.length === 0) {
-        // No tool calls: this response must answer. Judge THIS response only - the earlier steps' parts never
-        // count (a tool card is not an answer: counting accumulated parts let "tool result -> silent reply"
-        // slip through as a completion, surfacing as "tool card + Reply complete" with no body at all).
-        const hasVisibleText = outcome.text.trim().length > 0
-        const hasThinking = outcome.reasoning.trim().length > 0
-        // Experimental auto-nudge (rule 41): no visible text right after tool results -> send the follow-up
-        // prompt and keep the loop going (wire-layer only, never history), at most MAX_NUDGES per attempt.
-        if (!hasVisibleText && toolParts.size > 0 && settings.experimentalAutoNudge && nudgesUsed < MAX_NUDGES) {
-          nudgesUsed++
-          wire.push({ role: "user", content: effectiveNudgeText() })
-          continue
-        }
-        if (!hasVisibleText && !hasThinking) {
-          // A truly empty reply is a protocol violation at ANY step (including after tools): retryable error,
-          // bounded outside. It must never be treated as a finished answer.
-          throw new Error("Empty response: the server ended the stream without returning any text or tool calls")
-        }
+        // Visible text and/or reasoning is present (sendModelRequest already judged the silent cases):
+        // this response answers.
         return "done"
       }
 
@@ -599,53 +648,33 @@ export async function runAssistantTurn(
       }
     }
 
-    // Step limit reached: the last response's tool calls were executed and their results are in parts; treated as
-    // done (matches the AI SDK stopWhen semantics). This exit is only reachable with tool parts present - a
-    // content-free response throws/retries inside the loop above.
-    return "done"
+    // Step limit reached: the last response's tool calls were executed and their results are in parts. This is
+    // NOT a completion - the turn ends as the `Exceeded max steps` error record (visible, regenerable). This
+    // exit is only reachable with tool parts present; content-free responses are handled above.
+    return "steps_exceeded"
   }
 
   let finalKind: "done" | "stopped" | "error" = "done"
   let lastError: any = null
-  let attemptsUsed = 0
 
   try {
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      if (entry.stopped) {
-        finalKind = "stopped"
-        break
-      }
-      attemptsUsed = attempt
-      if (attempt > 1) {
-        assistant.parts = []
-        toolParts.clear()
-        flushUI()
-        await delay(300 * attempt)
-        if (entry.stopped || myTurn !== handle.seq) {
-          finalKind = "stopped"
-          break
-        }
-      }
-      try {
-        finalKind = await consumeOnce()
-        break
-      } catch (err: any) {
-        const msg = String(err?.message ?? err)
-        console.log("[chat] attempt", attempt, "failed:", err?.name, msg)
-        if (entry.stopped || isAbortError(err)) {
-          finalKind = "stopped"
-          break
-        }
-        lastError = err
-        if (attempt >= MAX_ATTEMPTS || !isRetryableError(err)) {
-          finalKind = "error"
-          break
-        }
-      }
+    // One turn = one run of the tool loop: per-request resends happen inside consumeOnce (same `wire`, no tool
+    // replay), so there is no whole-turn retry that clears parts and re-runs the tool chain.
+    const res = await consumeOnce()
+    if (res === "steps_exceeded") {
+      lastError = new Error("Exceeded max steps")
+      finalKind = "error"
+    } else {
+      finalKind = res
     }
   } catch (err: any) {
-    lastError = err
-    finalKind = "error"
+    console.log("[chat] turn failed:", err?.name, String(err?.message ?? err))
+    if (entry.stopped || isAbortError(err)) {
+      finalKind = "stopped"
+    } else {
+      lastError = err
+      finalKind = "error"
+    }
   }
 
   // A stale turn (its generation number was superseded by a newer turn of the same conversation) must not overwrite conversation state; the new turn wraps up itself
@@ -656,7 +685,9 @@ export async function runAssistantTurn(
     if (finalKind === "error") {
       assistant.state = "error"
       const baseMsg = String(lastError?.message ?? lastError ?? "Generation failed")
-      assistant.error = attemptsUsed > 1 ? `${baseMsg} (attempted ${attemptsUsed}/${MAX_ATTEMPTS} times)` : baseMsg
+      // The suffix counts the SENDS this model request consumed (3 = MAX_SENDS); "Exceeded max steps" has none
+      const sendsUsed = Number(lastError?.sendsUsed) || 1
+      assistant.error = sendsUsed > 1 ? `${baseMsg} (attempted ${sendsUsed}/${MAX_SENDS} times)` : baseMsg
       entry.error = assistant.error
       entry.lastErrorAt = Date.now()
     } else if (finalKind === "stopped") {
