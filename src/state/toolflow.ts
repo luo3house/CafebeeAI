@@ -141,7 +141,7 @@ req:
     } as PendingToolConfirmation
     toolflow.pending.push(item)
     toolflow.resolvers[item.id] = resolve
-    // Background-only "Needs attention" notification (no-op when foreground or notifications are off)
+    // "Needs attention" notification (no-op when off or when this is the bound conversation in the foreground)
     notifyHumanWait(item.projectId, item.convId)
   })
 }

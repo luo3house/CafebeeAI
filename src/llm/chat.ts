@@ -702,7 +702,8 @@ export async function runAssistantTurn(
     if (isBound(entry)) {
       touchLastRead(entry)
     }
-    // Background completion notification (done/failed only; user stops never notify). No-op while foreground/off.
+    // Completion notification (done/failed only; user stops never notify). No-op when off or when this is
+    // the bound conversation in the foreground (rule 39).
     if (finalKind === "done" || finalKind === "error") {
       notifyTurnFinished(entry.projectId, entry.convId, finalKind)
     }
