@@ -355,8 +355,9 @@ export function ChatScreen({ navigation }: NavProps) {
   ]
 
   const onSend = async (text: string) => {
-    const trimmed = text.trim()
-    if (!trimmed || !projectId || !convId) return
+    // trim only for the empty check - sendUserMessage gets the RAW text so its skill sweep (rule 36) sees the
+    // trailing U+0020 submit-marker and an end-of-message `/name` intact (it trims the expanded result itself)
+    if (!text.trim() || !projectId || !convId) return
     if (streaming && !humanWait) return
     const entry = getEntry(projectId, convId)
     if (!entry) return
@@ -364,7 +365,7 @@ export function ChatScreen({ navigation }: NavProps) {
     setDraft(entry, "")
     try { Keyboard.dismiss() } catch {}
     try {
-      const turn = sendUserMessage(projectId, convId, trimmed)
+      const turn = sendUserMessage(projectId, convId, text)
       scrollToLatestDelayed()
       await turn
       await refreshConversations(projectId)

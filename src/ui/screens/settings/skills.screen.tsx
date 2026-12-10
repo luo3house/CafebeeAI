@@ -209,7 +209,7 @@ export function SkillsScreen({ navigation }: { navigation: any }) {
         <AppDialog.Content style={dialogCompact.content}>
           <TextInput ref={createInputRef} mode="outlined" dense label={`Slash name (letters / digits / - _, max ${SKILL_NAME_MAX})`} value={createName} onChangeText={setCreateName} autoCapitalize="none" autoCorrect={false} />
           <Text style={{ fontSize: fs(theme, 11), color: theme.colors.onSurfaceVariant, marginTop: 6 }}>
-            Typing /{createName.trim() || "name"} + a space or punctuation in the chat input replaces it with the skill's text.
+            Typing /{createName.trim() || "name"} + a half-width space, or ending the message with /{createName.trim() || "name"}, sends the skill's text instead. Punctuation after the name sends the token literally.
           </Text>
         </AppDialog.Content>
         <AppDialog.Actions style={dialogCompact.actions}>

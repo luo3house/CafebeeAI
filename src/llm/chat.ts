@@ -743,11 +743,14 @@ export async function sendUserMessage(
     if (!(await abandonWaitingTurn(entry))) return
   }
 
-  // Skill send-time sweep (rule 36, the ONLY expansion point): a slash token expands only when its name run is
-  // followed by a half-width space (the submit-marker); anything else - punctuation, CJK, newline, end of message -
-  // is sent literally. The expanded text is what lands in the message record (bubble/model/export); the draft itself
-  // is never rewritten and inserted bodies are never rescanned (no cascade).
-  const finalText = expandSkillsAtSend(text, (lower) => kSkillStore().contentFor(lower))
+  // Skill send-time sweep (rule 36, the ONLY expansion point): a slash token expands when its name run is followed by
+  // a half-width space (the submit-marker) or ends the raw message; anything else - punctuation, CJK, newline - is
+  // sent literally. The sweep runs on the RAW text (the caller must not trim first: the trailing submit-marker space
+  // would be lost and an end-of-message token would still fire only against the raw string); the expanded result is
+  // then trimmed as a whole (the trailing marker space leaves no dangling whitespace) and that is what lands in the
+  // message record (bubble/model/export); the draft itself is never rewritten and inserted bodies are never rescanned
+  // (no cascade).
+  const finalText = expandSkillsAtSend(text, (lower) => kSkillStore().contentFor(lower)).trim()
 
   const msg: ChatMessage = {
     id: `m_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
@@ -759,7 +762,7 @@ export async function sendUserMessage(
   for (const att of attachments ?? []) {
     msg.parts.push({ type: "attachment", name: att.name, content: att.content })
   }
-  if (finalText.trim()) msg.parts.push({ type: "text", text: finalText })
+  if (finalText) msg.parts.push({ type: "text", text: finalText })
   if (msg.parts.length === 0) return
 
   entry.messages = [...(entry.messages as ChatMessage[]), msg]

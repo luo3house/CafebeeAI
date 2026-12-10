@@ -8,12 +8,13 @@
  * token at the string start or after a non-name character (so `and/or`, `https://host/api` never match); the name
  * runs greedily to the first non-name character.
  *
- * Expansion trigger (2026-11-26 rework): a token expands ONLY when its name run is followed by a half-width space
- * U+0020 - that space is the submit marker and is preserved verbatim (`/code 展开` -> `body 展开`). A token followed
- * by punctuation, CJK, a newline, or the end of the message is sent LITERALLY (`/code,`, `用/code展开`, a message
- * ending in `/code` all stay verbatim) - this literal-by-default behavior is also the escape; there is no backslash
- * syntax (`\` is an ordinary character). The only impossible literal is `/name ` (matched name + half-width space):
- * it always expands. Unmatched names go to the message verbatim, silently. Bodies are spliced in a single
+ * Expansion trigger: a token expands when its name run is followed by a half-width space U+0020 - that space is the
+ * submit marker and is preserved verbatim (`/code 展开` -> `body 展开`) - or when the name run ends the raw message
+ * (`/name` as the last thing typed). A token followed by punctuation, CJK, a newline, a tab, or a full-width space is
+ * sent LITERALLY (`/code,`, `用/code展开`, `/code\n` all stay verbatim) - this literal-by-default behavior is also the
+ * escape; there is no backslash syntax (`\` is an ordinary character). The only impossible literals are `/name `
+ * (matched name + half-width space) and `/name` at the raw end of the message: both always expand. Unmatched names go
+ * to the message verbatim, silently. Bodies are spliced in a single
  * left-to-right pass and never rescanned, so a `/token` inside a skill body never cascade-expands. Expansion happens
  * exactly once at send: drafts are never rewritten (the candidate-pill completion writes the token, never the body).
  */
@@ -171,14 +172,14 @@ type ContentLookup = (lowerName: string) => string | undefined
 interface TokenHit {
   /** index of the '/' */
   start: number
-  /** index just past the name run = index of the U+0020 submit-marker space (when the token fires) */
+  /** index just past the name run = index of the U+0020 submit-marker space, or `src.length` for an end-of-message token */
   end: number
   lowerName: string
 }
 
-/** Left-to-right single pass over `src`: a token fires only when its name run is followed by the U+0020 submit-marker
- *  space; emitted output slices in between are copied verbatim, so replacement bodies are never part of the scan
- *  (no recursion within a pass). */
+/** Left-to-right single pass over `src`: a token fires when its name run is followed by the U+0020 submit-marker space
+ *  (kept in the output) or when the name run ends `src` (no marker to keep); emitted output slices in between are
+ *  copied verbatim, so replacement bodies are never part of the scan (no recursion within a pass). */
 function scanTokens(src: string, collect: (hit: TokenHit) => string | null): string {
   let out = ""
   let i = 0
@@ -186,7 +187,7 @@ function scanTokens(src: string, collect: (hit: TokenHit) => string | null): str
     if (src[i] === "/" && (i === 0 || !isNameChar(src[i - 1]))) {
       let j = i + 1
       while (j < src.length && isNameChar(src[j])) j++
-      if (j > i + 1 && src[j] === " ") {
+      if (j > i + 1 && (src[j] === " " || j === src.length)) {
         const hit: TokenHit = { start: i, end: j, lowerName: src.slice(i + 1, j).toLowerCase() }
         const body = collect(hit)
         if (body !== null) {
@@ -202,7 +203,8 @@ function scanTokens(src: string, collect: (hit: TokenHit) => string | null): str
   return out
 }
 
-/** Send sweep: a token expands only when its name run is followed by the U+0020 submit-marker space (kept verbatim). */
+/** Send sweep: a token expands when its name run is followed by the U+0020 submit-marker space (kept verbatim) or
+ *  ends the raw message. */
 export function expandSkillsAtSend(text: string, lookup: ContentLookup): string {
   return scanTokens(text, (hit) => lookup(hit.lowerName) ?? null)
 }
