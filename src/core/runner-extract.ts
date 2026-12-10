@@ -7,11 +7,16 @@
  *  2. **commit** - on Approve, `moveInto` every staged file. All files land or the call errors; there is no partial
  *     write, because a half-written artifact set is worse than none.
  *
+ * Extraction is STREAMING and memory-bounded (the whole-file bridge is what crashed on ~40 MB downloads): the
+ * archive crosses the JS bridge in 64 KB windows (`readU8`) and every entry is written to the staging directory in
+ * 64 KB chunks - fflate's `Unzip` may deliver one whole entry per `ondata` call, so chunks are sub-sliced before
+ * they reach the bridge. The file-count and expanded-size caps are enforced WHILE expanding, so a zip bomb aborts
+ * at the limit instead of filling memory or disk first (the old "declared size" gate ran after full expansion).
+ *
  * A rejection drops the staging directory and returns the standard copy, so the model learns what happened.
  */
-import { unzipSync } from "fflate"
-import ReactNativeBlobUtil from "react-native-blob-util"
-import { ensureDir, exists, joinPath, moveInto, statOf } from "./fs"
+import { Unzip, UnzipInflate, UnzipPassThrough } from "fflate"
+import { appendBytes, ensureDir, exists, joinPath, moveInto, readU8, statOf, writeBytes } from "./fs"
 import { projectRoot } from "./projects"
 import { RESERVED_SEGMENTS } from "./paths"
 import { RUNNER_LIMITS } from "./runner-protocol"
@@ -46,23 +51,16 @@ function safeEntry(name: string): string | null {
   return parts.join("/")
 }
 
-async function readAscii(path: string): Promise<number[]> {
-  return ReactNativeBlobUtil.fs.readFile(path, "ascii")
-}
-
-async function writeBytes(path: string, bytes: number[]): Promise<void> {
-  const parent = path.slice(0, path.lastIndexOf("/"))
-  if (parent) await ensureDir(parent)
-  await ReactNativeBlobUtil.fs.writeFile(path, bytes, "ascii")
-}
+const WINDOW_BYTES = 64 * 1024
+const EMPTY = new Uint8Array(0)
 
 /**
  * Unzip `zipPath` into `stagingDir` and map each entry under `projectDir`.
  *
  * Entry names are relative to the downloaded runner path (the runner zips `dist` as `index.js`, ...), so
  * `<projectDir>` receives `<projectDir>/index.js` - sub-structure preserved, matching how artifact directories
- * behaved before. The declared (uncompressed) total is checked BEFORE expanding, so a zip bomb fails as a size error
- * instead of filling the disk.
+ * behaved before. The expanded total and the file count are checked while the archive streams through fflate,
+ * so an over-cap archive fails as a size error instead of filling memory or the disk.
  */
 export async function planDownload(
   projectId: string,
@@ -73,10 +71,9 @@ export async function planDownload(
   const st = await statOf(zipPath)
   if (!st) return { ok: false, error: "The downloaded archive is missing.", writes: [], totalBytes: 0 }
 
-  const raw = await readAscii(zipPath)
-  let entries: Record<string, Uint8Array>
+  let zip: Uint8Array
   try {
-    entries = unzipSync(Uint8Array.from(raw))
+    zip = await readU8(zipPath)
   } catch (err: any) {
     return {
       ok: false,
@@ -86,56 +83,123 @@ export async function planDownload(
     }
   }
 
-  const names = Object.keys(entries).filter((n) => !n.endsWith("/"))
-  if (names.length === 0) return { ok: false, error: "The downloaded archive is empty.", writes: [], totalBytes: 0 }
-  if (names.length > RUNNER_LIMITS.downloadMaxFiles) {
-    return {
-      ok: false,
-      error: `Too many files in the download (${names.length}, limit ${RUNNER_LIMITS.downloadMaxFiles}); narrow the runner path.`,
-      writes: [],
-      totalBytes: 0,
-    }
-  }
-
-  // Declared-size gate before any write.
-  let declared = 0
-  for (const name of names) declared += (entries[name] as Uint8Array).byteLength
-  if (declared > RUNNER_LIMITS.downloadMaxBytes) {
-    return {
-      ok: false,
-      error: `The archive expands to ${Math.round(declared / (1024 * 1024))} MB, over the ${Math.round(
-        RUNNER_LIMITS.downloadMaxBytes / (1024 * 1024)
-      )} MB limit.`,
-      writes: [],
-      totalBytes: 0,
-    }
-  }
-
   await ensureDir(stagingDir)
   const root = projectRoot(projectId)
   const cleanDir = projectDir.replace(/^\.\/+/, "").replace(/\/+$/, "")
-  const writes: PlannedWrite[] = []
-  let total = 0
 
-  for (const name of names) {
-    const rel = safeEntry(name)
-    if (!rel) {
-      return { ok: false, error: `The archive contains an unusable path: ${name}`, writes: [], totalBytes: 0 }
+  interface Entry {
+    staged: string
+    projectPath: string
+    absTarget: string
+    bytes: number
+    done: boolean
+  }
+  const entries: { rel: string; entry: Entry }[] = []
+  const pending: { staged: string; chunk: Uint8Array }[] = []
+  const created = new Set<string>()
+  let fileCount = 0
+  let total = 0
+  let failure: string | null = null
+
+  const maxFiles = RUNNER_LIMITS.downloadMaxFiles
+  const sizeLabel = Math.round(RUNNER_LIMITS.downloadMaxBytes / (1024 * 1024))
+
+  /** Persist whatever the unzip callbacks staged so far (bounded: one input window of output at a time). */
+  const flush = async () => {
+    for (const item of pending.splice(0)) {
+      if (!created.has(item.staged)) {
+        created.add(item.staged)
+        // Creates the file; also covers zero-byte entries, whose chunks never reach the write loop.
+        await writeBytes(item.staged, [])
+      }
+      for (let i = 0; i < item.chunk.length; i += WINDOW_BYTES) {
+        await appendBytes(item.staged, Array.from(item.chunk.subarray(i, i + WINDOW_BYTES)))
+      }
     }
-    const data = entries[name] as Uint8Array
-    const staged = joinPath(stagingDir, ...rel.split("/"))
-    await writeBytes(staged, Array.from(data))
-    const projectPath = cleanDir ? `${cleanDir}/${rel}` : rel
-    const absTarget = joinPath(root, ...projectPath.split("/"))
+  }
+
+  const unzip = new Unzip()
+  unzip.register(UnzipInflate)
+  unzip.register(UnzipPassThrough)
+  unzip.onfile = (file) => {
+    let ent: Entry | null = null
+    if (!failure && !file.name.endsWith("/")) {
+      fileCount++
+      if (fileCount > maxFiles) {
+        failure = `Too many files in the download (over the ${maxFiles}-file limit); narrow the runner path.`
+      } else {
+        const rel = safeEntry(file.name)
+        if (!rel) {
+          failure = `The archive contains an unusable path: ${file.name}`
+        } else {
+          const staged = joinPath(stagingDir, ...rel.split("/"))
+          const projectPath = cleanDir ? `${cleanDir}/${rel}` : rel
+          ent = {
+            staged,
+            projectPath,
+            absTarget: joinPath(root, ...projectPath.split("/")),
+            bytes: 0,
+            done: false,
+          }
+          entries.push({ rel, entry: ent })
+          pending.push({ staged, chunk: EMPTY })
+        }
+      }
+    }
+    // The stream must always be consumed (even for refused entries) or the parser stalls.
+    file.ondata = (err, chunk, final) => {
+      if (!ent || failure) return
+      if (err) {
+        failure = `The downloaded archive could not be read: ${String(err?.message ?? err)}`
+        return
+      }
+      total += chunk.length
+      if (total > RUNNER_LIMITS.downloadMaxBytes) {
+        failure = `The archive expands past the ${sizeLabel} MB limit.`
+        return
+      }
+      ent.bytes += chunk.length
+      if (final) ent.done = true
+      // flate chunks stay valid after the callback returns (verified against fflate 0.8.3), so no copy is needed.
+      pending.push({ staged: ent.staged, chunk })
+    }
+    file.start()
+  }
+
+  try {
+    for (let i = 0; i < zip.length && !failure; i += WINDOW_BYTES) {
+      unzip.push(zip.subarray(i, i + WINDOW_BYTES), false)
+      await flush()
+    }
+    if (!failure) {
+      unzip.push(EMPTY, true)
+      await flush()
+    }
+  } catch (err: any) {
+    failure = `The downloaded archive could not be read: ${String(err?.message ?? err)}`
+  }
+
+  if (failure) return { ok: false, error: failure, writes: [], totalBytes: 0 }
+  if (entries.length === 0) return { ok: false, error: "The downloaded archive is empty.", writes: [], totalBytes: 0 }
+  if (entries.some((e) => !e.entry.done)) {
+    return {
+      ok: false,
+      error: "The downloaded archive could not be read: the archive is truncated.",
+      writes: [],
+      totalBytes: 0,
+    }
+  }
+
+  const writes: PlannedWrite[] = []
+  for (const { rel, entry } of entries) {
     writes.push({
       entryPath: rel,
-      projectPath,
-      absTarget,
-      staged,
-      bytes: data.byteLength,
-      overwrite: await exists(absTarget),
+      projectPath: entry.projectPath,
+      absTarget: entry.absTarget,
+      staged: entry.staged,
+      bytes: entry.bytes,
+      overwrite: await exists(entry.absTarget),
     })
-    total += data.byteLength
   }
 
   return { ok: true, writes, totalBytes: total }

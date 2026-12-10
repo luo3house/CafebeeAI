@@ -16,12 +16,14 @@ import { AppPressable } from "./app-pressable"
 import { kChatStore } from "../../core/chats"
 import { listProjects } from "../../core/projects"
 import { bindConversation } from "../../state/chat"
+import { unreadStore, refreshUnreadTargets } from "../../state/unread"
 
 export function Sidebar(props: DrawerContentComponentProps) {
   const { navigation } = props
   const theme = useTheme<MD3Theme>()
   const snap = useSnapshot(runtime)
   const fsSnap = useSnapshot(staticFs)
+  const unreadSnap = useSnapshot(unreadStore)
   const insets = useSafeAreaInsets()
   const dims = useWindowDimensions()
 
@@ -37,6 +39,13 @@ export function Sidebar(props: DrawerContentComponentProps) {
     void refreshAll()
   }, [snap.currentProjectId])
 
+  // Unread-bell snapshot: recomputed for all projects every time the drawer opens (props.state changes on
+  // DRAWER_OPEN) - fire-and-forget, never a resident watcher (rule 18 sidebar bell)
+  useEffect(() => {
+    void refreshUnreadTargets()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.state, snap.currentProjectId])
+
   const switchProject = async (id: string) => {
     if (id === snap.currentProjectId) {
       navigation.closeDrawer()
@@ -50,6 +59,18 @@ export function Sidebar(props: DrawerContentComponentProps) {
       // Auto-binding landing conversation on project switch: does not mark read (the landing badge must not be swallowed, R8 decision)
       await bindConversation(id, briefs[0].conversation.id, { markRead: false })
     }
+    navigation.navigate("ChatC")
+    navigation.closeDrawer()
+  }
+
+  /** Sidebar bell: explicit entry into the project's most recently updated unseen conversation (marks read) */
+  const openUnreadConversation = async (projectId: string, convId: string) => {
+    // Mirrors the notification tap path (state/notification-nav): sync the project's conversation list first
+    const briefs = await kChatStore().list(projectId)
+    runtime.currentProjectId = projectId
+    runtime.conversations = briefs.map((b) => b.conversation)
+    await bindConversation(projectId, convId, { markRead: true })
+    void refreshUnreadTargets()
     navigation.navigate("ChatC")
     navigation.closeDrawer()
   }
@@ -71,6 +92,7 @@ export function Sidebar(props: DrawerContentComponentProps) {
         <Drawer.Section showDivider={false} title="Projects">
           {snap.projects.map((project) => {
             const serving = fsSnap.status === "running" && fsSnap.projectId === project.id
+            const unreadTarget = unreadSnap[project.id] ?? null
             return (
               <Drawer.Item
                 key={project.id}
@@ -79,18 +101,33 @@ export function Sidebar(props: DrawerContentComponentProps) {
                 active={project.id === snap.currentProjectId}
                 onPress={() => switchProject(project.id)}
                 right={
-                  serving
+                  serving || unreadTarget
                     ? () => (
-                        <AppPressable
-                          style={styles.servingWrap}
-                          pressedStyle={styles.servingPressed}
-                          onPress={() => {
-                            navigation.navigate("StaticFs", { projectId: project.id })
-                            navigation.closeDrawer()
-                          }}
-                        >
-                          <Icon source="wifi" size={20} color={theme.colors.tertiary} />
-                        </AppPressable>
+                        <View style={styles.rightRow}>
+                          {serving ? (
+                            <AppPressable
+                              style={styles.servingWrap}
+                              pressedStyle={styles.servingPressed}
+                              onPress={() => {
+                                navigation.navigate("StaticFs", { projectId: project.id })
+                                navigation.closeDrawer()
+                              }}
+                            >
+                              <Icon source="wifi" size={20} color={theme.colors.tertiary} />
+                            </AppPressable>
+                          ) : null}
+                          {unreadTarget ? (
+                            <AppPressable
+                              style={styles.servingWrap}
+                              pressedStyle={styles.servingPressed}
+                              onPress={() => {
+                                void openUnreadConversation(project.id, unreadTarget)
+                              }}
+                            >
+                              <Icon source="bell-outline" size={20} color={theme.colors.primary} />
+                            </AppPressable>
+                          ) : null}
+                        </View>
                       )
                     : undefined
                 }
@@ -124,4 +161,5 @@ const styles = StyleSheet.create({
   footer: { paddingHorizontal: 8 },
   servingWrap: { paddingHorizontal: 12, justifyContent: "center", alignSelf: "center" },
   servingPressed: { opacity: 0.6 },
+  rightRow: { flexDirection: "row", alignItems: "center" },
 })

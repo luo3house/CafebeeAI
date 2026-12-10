@@ -1,7 +1,9 @@
 /**
- * Completion notifications (opt-in, background-only) + battery-optimization helpers.
- * - Notify only while the app is NOT active; states: turn done / turn failed / waiting on a human
- *   (pending write confirmation or form). User-stop is a foreground action and never notifies.
+ * Completion notifications (opt-in) + battery-optimization helpers.
+ * - Notify while the app is in the background (unchanged semantics) OR, in the foreground, when the finished
+ *   session is NOT the bound conversation (rule 39: a reply elsewhere in the app must summon too); states:
+ *   turn done / turn failed / waiting on a human (pending write confirmation or form). User-stop is a
+ *   foreground action on the bound session and never notifies.
  * - One notification per conversation (payload id = convId): later events replace earlier ones.
  * - Opt-in: settings.completionNotifications (default off, persisted in app-settings.json). Every post is
  *   additionally gated natively by NotificationManager.areNotificationsEnabled() (POST_NOTIFICATIONS).
@@ -40,6 +42,15 @@ function appInBackground(): boolean {
   return AppState.currentState !== "active"
 }
 
+/**
+ * "Another conversation" check (rule 39 foreground branch): exact (projectId, convId) identity against the
+ * bound session - component-wise equality IS the sessionKey() composite comparison, kept local because this
+ * module must not import state/chat (see the header). null binding (nothing bound) never matches = always notify.
+ */
+function isBoundConversation(projectId: string, convId: string): boolean {
+  return runtime.currentProjectId === projectId && runtime.currentConversationId === convId
+}
+
 async function postSessionNotification(projectId: string, convId: string, kind: NotificationKind): Promise<void> {
   try {
     // list() (not get()): get() persists sanitize repairs, which would corrupt a conversation whose turn is
@@ -65,17 +76,17 @@ async function postSessionNotification(projectId: string, convId: string, kind: 
   }
 }
 
-/** Turn wrap-up (done/error) while the app is in the background */
+/** Turn wrap-up (done/error): background, or foreground while another conversation is bound */
 export function notifyTurnFinished(projectId: string, convId: string, kind: "done" | "error"): void {
   if (!settings.completionNotifications) return
-  if (!appInBackground()) return
+  if (!appInBackground() && isBoundConversation(projectId, convId)) return
   void postSessionNotification(projectId, convId, kind)
 }
 
-/** A tool card / form started waiting on the user while the app is in the background */
+/** A tool card / form started waiting on the user: background, or foreground while another conversation is bound */
 export function notifyHumanWait(projectId: string, convId: string): void {
   if (!settings.completionNotifications) return
-  if (!appInBackground()) return
+  if (!appInBackground() && isBoundConversation(projectId, convId)) return
   void postSessionNotification(projectId, convId, "attention")
 }
 

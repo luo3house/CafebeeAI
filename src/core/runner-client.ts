@@ -17,7 +17,7 @@
 import { zipSync } from "fflate"
 import ReactNativeBlobUtil from "react-native-blob-util"
 import { runnerRequest } from "react-native-runner-http"
-import { ensureDir, exists, isDirectory, joinPath, listDir, statOf, unlink, unlinkRecursive } from "./fs"
+import { ensureDir, exists, isDirectory, joinPath, listDir, readU8, statOf, unlink, unlinkRecursive, writeU8 } from "./fs"
 import { projectRoot } from "./projects"
 import { sweepShareCache } from "./import-export"
 import { RESERVED_SEGMENTS } from "./paths"
@@ -169,8 +169,9 @@ export async function packProjectPath(projectId: string, relPath: string): Promi
         `Upload exceeds the ${Math.round(RUNNER_LIMITS.uploadMaxBytes / (1024 * 1024))} MB limit; upload a subdirectory instead.`
       )
     }
-    const bytes = await ReactNativeBlobUtil.fs.readFile(fullPath, "ascii")
-    records[archiveName] = Uint8Array.from(bytes)
+    // Bounded windows (rule 40): a whole-file number[] bridge OOM'd on tens of MB (same crash class as the
+    // download side); readU8/writeU8 keep every bridge call at ~64 KB.
+    records[archiveName] = await readU8(fullPath)
     files.push({ projectPath, bytes: size })
   }
 
@@ -201,7 +202,7 @@ export async function packProjectPath(projectId: string, relPath: string): Promi
   const zipped = zipSync(records, { level: 6 })
   const dir = await stageRunnerDir("up")
   const zipPath = joinPath(dir, "upload.zip")
-  await ReactNativeBlobUtil.fs.writeFile(zipPath, Array.from(zipped), "ascii")
+  await writeU8(zipPath, zipped)
   return { ok: true, files, totalBytes: total, zipPath }
 }
 

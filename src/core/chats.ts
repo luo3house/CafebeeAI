@@ -87,6 +87,8 @@ export interface ConversationBrief {
   conversation: Conversation
   lastAssistantId: string | null
   lastAssistantIsError: boolean
+  /** state of that last assistant message ("streaming" while its turn is still running); the sidebar unread scan skips streaming tails */
+  lastAssistantState: ChatMessage["state"]
 }
 
 interface ConversationFile {
@@ -164,14 +166,16 @@ class ChatStore {
           const messages = Array.isArray(parsed.messages) ? parsed.messages : []
           let lastAssistantId: string | null = null
           let lastAssistantIsError = false
+          let lastAssistantState: ChatMessage["state"] = undefined
           for (let i = messages.length - 1; i >= 0; i--) {
             if (messages[i].role === "assistant") {
               lastAssistantId = messages[i].id
               lastAssistantIsError = messages[i].state === "error"
+              lastAssistantState = messages[i].state
               break
             }
           }
-          out.push({ conversation: parsed.conversation, lastAssistantId, lastAssistantIsError })
+          out.push({ conversation: parsed.conversation, lastAssistantId, lastAssistantIsError, lastAssistantState })
         }
       } catch {
         // corrupted file skipped

@@ -66,7 +66,7 @@ export function requestForm(req: Omit<PendingForm, "createdAt">): Promise<FormTo
     formflow.pending.push(item)
     formflow.resolvers[item.toolCallId] = resolve
     formflow.sizes[item.toolCallId] = item.sizeBytes
-    // Background-only "Needs attention" notification (no-op when foreground or notifications are off)
+    // "Needs attention" notification (no-op when off or when this is the bound conversation in the foreground)
     notifyHumanWait(item.projectId, item.convId)
   })
 }

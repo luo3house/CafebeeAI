@@ -61,7 +61,7 @@ export function SettingsBackgroundScreen({ navigation }: { navigation: any }) {
         <List.Item
           style={styles.listItem}
           title="Completion notifications"
-          description="Notify when replies finish in the background"
+          description="Notify when replies finish in the background or in another conversation"
           left={(p) => <List.Icon {...p} icon="bell-outline" />}
           onPress={() => toggleNotifications(!snap.completionNotifications)}
           right={() => (
