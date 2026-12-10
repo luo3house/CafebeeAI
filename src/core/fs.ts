@@ -232,3 +232,55 @@ export async function statOf(path: string): Promise<ReactNativeBlobUtilStat | nu
     return null
   }
 }
+
+/* ------------------------------------------- bounded binary windows (rule 40) */
+
+let windowSeq = 0
+
+/**
+ * Window size for binary bridging. A whole-file `readFile(path, "ascii")` / `writeFile(path, number[], "ascii")`
+ * crosses the bridge as one boxed value per byte - a ~40 MB runner download became ~320 MB of JS doubles plus an
+ * even larger native boxed list and killed the process (the runner_download OOM crash). Windows keep every bridge
+ * call at ~64 KB.
+ */
+const BYTE_WINDOW = 64 * 1024
+
+/**
+ * Read a whole file as bytes through bounded windows. `fs.slice` copies one window into a scratch file next to the
+ * source (the native `end` is exclusive: `skip(start)` then copy `end - start` bytes) and only that window crosses
+ * the bridge as a number[]. The caller's own size caps bound the result buffer.
+ */
+export async function readU8(path: string): Promise<Uint8Array> {
+  const st = await statOf(path)
+  const size = Math.floor(Number(st?.size ?? 0))
+  const out = new Uint8Array(size)
+  if (size === 0) return out
+  const scratch = `${path}.window-${Date.now()}-${windowSeq++}`
+  try {
+    for (let start = 0; start < size; start += BYTE_WINDOW) {
+      await fsNative.slice(path, scratch, start, Math.min(start + BYTE_WINDOW, size))
+      const raw = (await fsNative.readFile(scratch, "ascii")) as number[]
+      out.set(Uint8Array.from(raw), start)
+    }
+  } finally {
+    await fsNative.unlink(scratch).catch(() => 0)
+  }
+  return out
+}
+
+/**
+ * Write bytes through bounded windows (the first window creates the file, later ones append). Replaces the
+ * whole-buffer `writeFile(path, Array.from(bytes), "ascii")`, whose bridge payload OOM'd on tens of MB. A zero-length
+ * write still creates the empty file (native `writeFile`/`appendFile` both create a missing file).
+ */
+export async function writeU8(path: string, data: Uint8Array): Promise<void> {
+  if (data.length === 0) {
+    await writeBytes(path, [])
+    return
+  }
+  for (let start = 0; start < data.length; start += BYTE_WINDOW) {
+    const part = Array.from(data.subarray(start, Math.min(start + BYTE_WINDOW, data.length)))
+    if (start === 0) await writeBytes(path, part)
+    else await appendBytes(path, part)
+  }
+}
