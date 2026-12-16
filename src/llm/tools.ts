@@ -27,7 +27,7 @@ import { projectRoot, getProject } from "../core/projects"
 import { normalizeRelativePath, isLikelyBinaryExtension, matchGlob, sanitizeFilename, RESERVED_SEGMENTS } from "../core/paths"
 import { detectContentKind, contentRejectionMessage } from "../core/file-sniff"
 import { stageDownloadTmp } from "../core/import-export"
-import { collectDirForZip, packDirToZip, resolveZipRelPath } from "../core/zip-pack"
+import { collectSelection, packSelectionToZip, resolveZipRelPath } from "../core/zip-pack"
 import {
   requestWriteConfirmation,
   requestDeleteConfirmation,
@@ -122,6 +122,16 @@ function asString(value: unknown): string {
 function asInt(value: unknown): number | undefined {
   const n = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN
   return Number.isFinite(n) ? Math.trunc(n) : undefined
+}
+
+/** `paths` argument: a string array with blank entries dropped; undefined when absent/empty (= whole base). */
+function asStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const items = value
+    .filter((v): v is string => typeof v === "string")
+    .map((v) => v.trim())
+    .filter((v) => v.length > 0)
+  return items.length > 0 ? items : undefined
 }
 
 function countOccurrences(haystack: string, needle: string): number {
@@ -642,38 +652,52 @@ export function buildTools(projectId: string): ToolDef[] {
     {
       name: "zip_directory",
       description:
-        "Compress a Project directory into a .zip archive inside the Project workspace. The archive's first level is the " +
-        "directory's direct contents - the directory itself is NOT added as a wrapper folder. `dir` is a directory " +
-        "relative to the Project root (`.` is the root); `output` is the .zip file to write (default: `<dir name>.zip` " +
-        "next to the directory). The user is asked to confirm before the archive is created (skipped when auto-approval " +
-        "is enabled); an existing file at the output path is overwritten only after approval. Limits: 128 MB / 10000 " +
-        "files. Empty directories are not stored and `.git` is excluded.",
+        "Compress files of the Project workspace into a .zip archive inside the Project workspace. `base` is the " +
+        "naming root (project-relative): the archive's first level is `base`'s direct contents - `base` itself is " +
+        "never a wrapper folder. `paths` optionally selects a subset (project-relative file or directory paths, a " +
+        "directory includes its contents recursively); every item must be inside `base`, and passing `base` itself " +
+        "is allowed (its contents, no wrapper). Omitting `paths` packs everything under `base`. Entry names are the " +
+        "paths relative to `base`, so overlapping items never collide. `output` is the .zip file to write (default: " +
+        "`<base name>.zip` next to the base directory). The user is asked to confirm before the archive is created " +
+        "(skipped when auto-approval is enabled); an existing file at the output path is overwritten only after " +
+        "approval. Limits: 128 MB / 10000 files. Empty directories are not stored and `.git` is excluded.",
       parameters: {
         type: "object",
         properties: {
-          dir: { type: "string", description: "Project-relative directory to compress (e.g. `.` or `src`)" },
+          base: {
+            type: "string",
+            description: "Project-relative directory that anchors the archive naming (e.g. `.` or `src`); must exist and be a directory",
+          },
+          paths: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "Optional subset to include: project-relative file or directory paths inside `base` (a directory includes its contents). Omit to pack everything under `base`.",
+          },
           output: {
             type: "string",
-            description: "Project-relative .zip path to write (default: `<dir name>.zip` next to the directory)",
+            description: "Project-relative .zip path to write (default: `<base name>.zip` next to the base directory)",
           },
         },
-        required: ["dir"],
+        required: ["base"],
       },
       execute: async (args, ctx) => {
-        const dirRaw = asString(args.dir).trim() || "."
-        const dirAbs = resolveZipRelPath(root, dirRaw)
-        if (!dirAbs) return { ok: false, error: `Path is reserved and cannot be accessed by tools: ${dirRaw}` }
-        if (!(await exists(dirAbs))) return { ok: false, error: `Path not found: ${dirRaw}` }
-        if (!(await isDirectory(dirAbs))) return { ok: false, error: `Path is a file, not a directory: ${dirRaw}` }
+        const baseRaw = asString(args.base).trim()
+        if (!baseRaw) return { ok: false, error: "Missing required argument: base" }
+        const baseNorm = normalizeRelativePath(baseRaw)
+        const baseAbs = resolveZipRelPath(root, baseRaw)
+        if (!baseAbs) return { ok: false, error: `Path is reserved and cannot be accessed by tools: ${baseRaw}` }
+        if (!(await exists(baseAbs))) return { ok: false, error: `Path not found: ${baseRaw}` }
+        if (!(await isDirectory(baseAbs))) return { ok: false, error: `Path is a file, not a directory: ${baseRaw}` }
+        const paths = asStringArray(args.paths)
 
-        // Output: explicit arg (`.zip` suffix normalized) > `<dir>.zip` beside the directory > the project display name at the root
-        const dirRel = normalizeRelativePath(dirRaw)
+        // Output: explicit arg (`.zip` suffix normalized) > `<base>.zip` beside the base > the project display name at the root
         const outRaw = asString(args.output).trim()
         let outRel: string
         if (outRaw) {
           outRel = /\.zip$/i.test(outRaw) ? outRaw : `${outRaw}.zip`
-        } else if (dirRel) {
-          outRel = `${dirRel}.zip`
+        } else if (baseNorm) {
+          outRel = `${baseNorm}.zip`
         } else {
           const proj = await getProject(projectId)
           outRel = `${sanitizeFilename(proj?.displayName || "project") || "project"}.zip`
@@ -681,13 +705,13 @@ export function buildTools(projectId: string): ToolDef[] {
         const outAbs = resolveZipRelPath(root, outRel)
         if (!outAbs) return { ok: false, error: `Path is reserved and cannot be accessed by tools: ${outRel}` }
         if (await isDirectory(outAbs)) return { ok: false, error: `Output path is a directory: ${outRel}` }
-        // An output landing inside the packed tree must never zip its own stale self
-        const excludeAbs = outAbs.startsWith(`${dirAbs}/`) ? outAbs : undefined
+        // An output landing inside the packed tree must never zip its own stale self (skipped wherever the walk meets it)
+        const excludeAbs = outAbs.startsWith(`${baseAbs}/`) || outAbs === baseAbs ? outAbs : undefined
 
         // Request-time count-only plan (statOf, no content read) = the numbers shown in the approval note
-        const plan = await collectDirForZip(dirAbs, { excludeAbs, read: false })
+        const plan = await collectSelection({ root, base: baseRaw, paths, excludeAbs, read: false, verb: "zip" })
         if (!plan.ok) return { ok: false, error: plan.error }
-        if (plan.files.length === 0) return { ok: false, error: `Nothing to zip at ${dirRaw}` }
+        if (plan.files.length === 0) return { ok: false, error: `Nothing to zip at ${baseRaw}` }
 
         const overwrite = await exists(outAbs)
         const approved = await requestZipConfirmation({
@@ -695,7 +719,8 @@ export function buildTools(projectId: string): ToolDef[] {
           toolCallId: ctx.toolCallId,
           projectId,
           convId: ctx.convId,
-          dir: dirRel || ".",
+          base: baseNorm || ".",
+          paths,
           output: outRel,
           overwrite,
           fileCount: plan.files.length,
@@ -703,8 +728,8 @@ export function buildTools(projectId: string): ToolDef[] {
         })
         if (!approved) return { ok: false, rejected: true, error: "The user rejected this write request" }
 
-        // Approve runs the walk + pack + write against the frozen dir/output (rule 4: the request-time counts may drift, the note says so)
-        const packed = await packDirToZip(dirAbs, { excludeAbs })
+        // Approve runs the walk + pack + write against the frozen base/paths/output (rule 4: the request-time counts may drift, the note says so)
+        const packed = await packSelectionToZip({ root, base: baseRaw, paths, excludeAbs, verb: "zip" })
         if (!packed.ok) return { ok: false, error: packed.error }
         const zip = packed.zip ?? new Uint8Array(0)
         try {
@@ -885,9 +910,12 @@ export function buildTools(projectId: string): ToolDef[] {
     {
       name: "runner_upload",
       description:
-        "Upload files from the Project into the remote runner's scratch workspace. " +
-        "`project_path` is a file or directory inside the Project; it is zipped and sent to `runner_path` inside the " +
-        "workspace. Re-uploading the same `runner_path` overwrites those files but never deletes files you did not " +
+        "Upload files from the Project into the remote runner's scratch workspace. `base` is the naming root " +
+        "(project-relative): files land in `runner_path` with names relative to `base` - `base` itself is never a " +
+        "wrapper folder. `paths` optionally selects a subset (project-relative file or directory paths, a directory " +
+        "includes its contents recursively); every item must be inside `base`, and passing `base` itself is allowed " +
+        "(its contents, no wrapper). Omitting `paths` uploads everything under `base`. " +
+        "Re-uploading the same `runner_path` overwrites those files but never deletes files you did not " +
         "list - use runner_exec with `rm` for that. " +
         "The workspace starts EMPTY: nothing is pre-installed, so upload the sources and run whatever setup you need. " +
         "The user approves each upload before anything leaves the device (auto-approve covers it). " +
@@ -896,17 +924,28 @@ export function buildTools(projectId: string): ToolDef[] {
       parameters: {
         type: "object",
         properties: {
-          project_path: { type: "string", description: "Project-relative file or directory to upload (e.g. `.` or `src`)" },
+          base: {
+            type: "string",
+            description: "Project-relative directory that anchors the upload naming (e.g. `.` or `src`); must exist and be a directory",
+          },
+          paths: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "Optional subset to upload: project-relative file or directory paths inside `base` (a directory includes its contents). Omit to upload everything under `base`.",
+          },
           runner_path: { type: "string", description: "Destination directory inside the runner workspace (e.g. `.` or `app`)" },
           runner_id: { type: "string", description: "Registry id from list_runners (required on every call)." },
         },
-        required: ["project_path", "runner_id"],
+        required: ["base", "runner_id"],
       },
       execute: async (args, ctx) => {
         if (!settings.runnerEnabled) {
           return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner\" in Settings first." }
         }
-        const projectPath = asString(args.project_path).trim() || "."
+        const baseRaw = asString(args.base).trim()
+        if (!baseRaw) return { ok: false, error: "Missing required argument: base" }
+        const paths = asStringArray(args.paths)
         const runnerPath = asString(args.runner_path).trim() || "."
         const runnerId = asString(args.runner_id).trim()
 
@@ -915,14 +954,9 @@ export function buildTools(projectId: string): ToolDef[] {
         const runner = resolved.runner
 
         // Pack FIRST: the human approves a concrete file list, and the caps are validated locally.
-        const packed = await prepareUpload(projectId, projectPath)
+        const packed = await prepareUpload(projectId, baseRaw, paths)
         if (!packed.ok || !packed.zipPath) return { ok: false, error: packed.error ?? "Could not prepare the upload" }
         const stagingDir = packed.zipPath.slice(0, packed.zipPath.lastIndexOf("/"))
-
-        if (packed.files.length > RUNNER_LIMITS.uploadMaxFiles) {
-          await dropRunnerStaging(stagingDir)
-          return { ok: false, error: `Too many files (limit ${RUNNER_LIMITS.uploadMaxFiles}); upload a subdirectory.` }
-        }
 
         const approved = await requestRunnerUploadConfirmation({
           tool: "runner_upload",
@@ -947,7 +981,7 @@ export function buildTools(projectId: string): ToolDef[] {
           projectId,
           ctx.convId,
           runner,
-          projectPath,
+          { base: baseRaw, paths },
           runnerPath,
           packed.zipPath,
           packed.files,

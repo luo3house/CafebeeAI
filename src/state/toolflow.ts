@@ -7,7 +7,7 @@
  * A pending item is the "awaiting confirmation" state itself (same shape as formflow; tool cards query the queue by toolCallId to render buttons);
  * "don't ask again in this session" and WriteToolScope were removed along with the dialog.
 * The pending union is discriminated on `tool`: write/edit/download carry path/url/overwrite, delete carries path + the frozen
- * `isDirectory` flag (drives the ToolDetail approvalNote warning copy), zip_directory carries the frozen dir/output + the
+ * `isDirectory` flag (drives the ToolDetail approvalNote warning copy), zip_directory carries the frozen base/paths/output + the
  * request-time plan counts (approvalNote copy), run_javascript carries the frozen `code` snapshot,
  * runner_upload carries the frozen file list + destination, runner_download carries the staging dir + per-file overwrite flags.
  * Download-only transient channel: `progress` (toolCallId → bytes) is fed by the blob-util stream progress handler while a
@@ -99,15 +99,17 @@ export interface PendingDeleteConfirmation extends PendingBase {
 }
 
 /**
- * zip_directory (rule 43): packs a Project directory into a .zip inside the Project, so it is a write
- * confirmation card. The frozen snapshot is the resolved dir + output (rule 4); the walk + zipSync + write run
+ * zip_directory (rule 43): packs a Project selection into a .zip inside the Project, so it is a write
+ * confirmation card. The frozen snapshot is the resolved base + paths + output (rule 4); the walk + zipSync + write run
  * at Approve time, and the request-time plan counts ride the card as the approvalNote ("N files · M bytes as
  * of request time. The archive is created after approval.").
  */
 export interface PendingZipConfirmation extends PendingBase {
   tool: "zip_directory"
-  /** Project-relative source directory (`.` = project root) */
-  dir: string
+  /** Project-relative naming root (`.` = project root); entry names are paths relative to it */
+  base: string
+  /** Project-relative selected items (frozen); omitted = everything under `base` */
+  paths?: string[]
   /** Project-relative output .zip path (resolved, `.zip` suffix normalized) */
   output: string
   overwrite: boolean

@@ -17,10 +17,10 @@
 import { zipSync } from "fflate"
 import ReactNativeBlobUtil from "react-native-blob-util"
 import { runnerRequest } from "react-native-runner-http"
-import { ensureDir, exists, isDirectory, joinPath, listDir, readU8, statOf, unlink, unlinkRecursive, writeU8 } from "./fs"
+import { ensureDir, joinPath, statOf, unlink, unlinkRecursive, writeU8 } from "./fs"
 import { projectRoot } from "./projects"
 import { sweepShareCache } from "./import-export"
-import { RESERVED_SEGMENTS, normalizeRelativePath } from "./paths"
+import { collectSelection } from "./zip-pack"
 import { kRunnerCaStore } from "./runner-ca"
 import { isSecureUrl, kRunnerRegistry, type RunnerRecord } from "./runners"
 import { bytesToBase64, pemToBytes } from "./runner-tls"
@@ -136,76 +136,33 @@ interface PackPlan {
 }
 
 /**
- * Zip a Project file or directory into a cache file for upload.
- *
- * Caps mirror the runner's (20 MB / 2000 files) and are enforced HERE as well: failing on the phone is faster and
- * gives a better message than a 20 MB upload that the server rejects. `.git` is skipped (RESERVED_SEGMENTS) and known
- * binaries are included as-is - the runner only stores bytes, it never parses them.
+ * Zip a Project selection into a cache file for upload (rule 43 grammar: `base` + optional `paths`, entry names
+ * relative to `base`). Caps mirror the runner's (20 MB / 2000 files) and are enforced HERE as well: failing on the
+ * phone is faster and gives a better message than a 20 MB upload that the server rejects. `.git` is skipped
+ * (RESERVED_SEGMENTS) and known binaries are included as-is - the runner only stores bytes, it never parses them.
  */
-export async function packProjectPath(projectId: string, relPath: string): Promise<PackPlan> {
-  const root = projectRoot(projectId)
-  // normalizeRelativePath clamps `..` at the root - a raw join would let `project_path: "../.."` walk OUT of the
-  // Project (rule 3 locks every file tool to the Project directory).
-  const clean = normalizeRelativePath(relPath.replace(/^\.\/+/, "").replace(/\/+$/, ""))
-  if (clean.split("/").some((seg) => RESERVED_SEGMENTS.has(seg))) {
-    return { ok: false, error: `Path is reserved and cannot be uploaded: ${relPath}`, files: [], totalBytes: 0 }
-  }
-  const abs = clean ? joinPath(root, clean) : root
-  if (!(await exists(abs))) {
-    return { ok: false, error: `Path not found in the Project: ${relPath}`, files: [], totalBytes: 0 }
-  }
+export async function packProjectPath(projectId: string, baseRel: string, pathsRel?: string[]): Promise<PackPlan> {
+  const plan = await collectSelection({
+    root: projectRoot(projectId),
+    base: baseRel,
+    paths: pathsRel,
+    read: true,
+    limits: { maxBytes: RUNNER_LIMITS.uploadMaxBytes, maxFiles: RUNNER_LIMITS.uploadMaxFiles },
+    verb: "upload",
+  })
+  if (!plan.ok) return { ok: false, error: plan.error, files: [], totalBytes: 0 }
+  if (plan.files.length === 0) return { ok: false, error: `Nothing to upload at ${baseRel}`, files: [], totalBytes: 0 }
 
-  const records: Record<string, Uint8Array> = {}
-  const files: { projectPath: string; bytes: number }[] = []
-  let total = 0
-
-  const addFile = async (fullPath: string, archiveName: string, projectPath: string) => {
-    if (files.length >= RUNNER_LIMITS.uploadMaxFiles) {
-      throw new Error(`Too many files (limit ${RUNNER_LIMITS.uploadMaxFiles}); upload a subdirectory instead.`)
-    }
-    const st = await statOf(fullPath)
-    const size = Number(st?.size ?? 0)
-    total += size
-    if (total > RUNNER_LIMITS.uploadMaxBytes) {
-      throw new Error(
-        `Upload exceeds the ${Math.round(RUNNER_LIMITS.uploadMaxBytes / (1024 * 1024))} MB limit; upload a subdirectory instead.`
-      )
-    }
-    // Bounded windows (rule 40): a whole-file number[] bridge OOM'd on tens of MB (same crash class as the
-    // download side); readU8/writeU8 keep every bridge call at ~64 KB.
-    records[archiveName] = await readU8(fullPath)
-    files.push({ projectPath, bytes: size })
-  }
-
-  const walk = async (dir: string, archivePrefix: string, projectPrefix: string) => {
-    for (const name of await listDir(dir)) {
-      if (RESERVED_SEGMENTS.has(name)) continue
-      const full = joinPath(dir, name)
-      const archiveName = archivePrefix ? `${archivePrefix}/${name}` : name
-      const projectPath = projectPrefix ? `${projectPrefix}/${name}` : name
-      if (await isDirectory(full)) await walk(full, archiveName, projectPath)
-      else await addFile(full, archiveName, projectPath)
-    }
-  }
-
-  try {
-    if (await isDirectory(abs)) {
-      await walk(abs, "", clean)
-    } else {
-      const name = clean.split("/").pop() ?? "file"
-      await addFile(abs, name, clean)
-    }
-  } catch (err: any) {
-    return { ok: false, error: String(err?.message ?? err), files: [], totalBytes: 0 }
-  }
-
-  if (files.length === 0) return { ok: false, error: `Nothing to upload at ${relPath}`, files: [], totalBytes: 0 }
-
-  const zipped = zipSync(records, { level: 6 })
+  const zipped = zipSync(plan.records, { level: 6 })
   const dir = await stageRunnerDir("up")
   const zipPath = joinPath(dir, "upload.zip")
   await writeU8(zipPath, zipped)
-  return { ok: true, files, totalBytes: total, zipPath }
+  return {
+    ok: true,
+    files: plan.files.map((f) => ({ projectPath: f.projectPath, bytes: f.bytes })),
+    totalBytes: plan.totalBytes,
+    zipPath,
+  }
 }
 
 /* ------------------------------------------------------------------ transport calls */

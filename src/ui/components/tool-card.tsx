@@ -14,7 +14,7 @@
  *   At Done the indicator shows the downloaded size (icon unchanged).
  * - zip_directory: [Reject][Approve] hub like the write card; the body tap is the unified ToolDetail screen (approvalNote =
  *   the overwrite warning + "N files · M bytes as of request time. The archive is created after approval."); at Done the
- *   indicator shows the archive size (icon unchanged). Detail row = `Target: <dir> → <output>`.
+ *   indicator shows the archive size (icon unchanged). Detail row = `Target: <base> → <output>`.
  * - show_form: while suspended = same hub form as the write card: status (icon + "Pending") on the title row, a "Source: inline | <path>" detail row,
  *   [Reject][Open] TagButton pills below.
  *   The model-supplied `title` arg is never rendered on the card (it would unbalance the title row); it surfaces only as the FormFull Appbar header.
@@ -606,9 +606,9 @@ function resultPathOf(part: MessagePartToolCall): string {
 
 /**
  * zip_directory hub card (rule 43): pending = [Reject][Approve] (Approve runs the walk + zipSync + write of the frozen
- * dir/output); the title/detail tap is the unified ToolDetail screen like every other card (the pending carries the
+ * base/paths/output); the title/detail tap is the unified ToolDetail screen like every other card (the pending carries the
  * approvalNote there - overwrite warning + "N files · M bytes as of request time. The archive is created after
- * approval."); Done = the archive size as the indicator (icon unchanged). Detail row = `Target: <dir> → <output>`.
+ * approval."); Done = the archive size as the indicator (icon unchanged). Detail row = `Target: <base> → <output>`.
  */
 function ZipToolCard({ part, interactive }: { part: MessagePartToolCall; interactive: boolean }) {
   const theme = useTheme()
@@ -617,7 +617,7 @@ function ZipToolCard({ part, interactive }: { part: MessagePartToolCall; interac
   const pending = flowSnap.pending.find((p): p is PendingZipConfirmation => p.toolCallId === part.id && p.tool === "zip_directory")
 
   const neutral = theme.colors.onSurfaceVariant
-  const dirArg = typeof part.args.dir === "string" && part.args.dir ? part.args.dir : "."
+  const baseArg = typeof part.args.base === "string" && part.args.base ? part.args.base : "."
   const outArg = typeof part.args.output === "string" ? part.args.output : ""
   const output = pending?.output || outArg || resultPathOf(part)
   const approvalNote = pending
@@ -644,7 +644,7 @@ function ZipToolCard({ part, interactive }: { part: MessagePartToolCall; interac
 
   const detailRows = (
     <Text style={[cardFonts(theme).line, { color: neutral }]} numberOfLines={1}>
-      Target: {dirArg} → {output || "auto"}
+      Target: {pending?.base || baseArg} → {output || "auto"}
     </Text>
   )
 
@@ -853,7 +853,13 @@ function RunnerToolCard({ part, interactive }: { part: MessagePartToolCall; inte
   const isDownload = !!pendingDownload
 
   const targetArg = typeof part.args.runner_path === "string" ? part.args.runner_path : ""
-  const projectArg = typeof part.args.project_path === "string" ? part.args.project_path : ""
+  // New grammar (rule 43) reads `base`; the `project_path` fallback keeps OLD historical records renderable (display only).
+  const projectArg =
+    typeof part.args.base === "string" && part.args.base
+      ? part.args.base
+      : typeof part.args.project_path === "string"
+        ? part.args.project_path
+        : ""
   const cmdArg = typeof part.args.cmd === "string" ? part.args.cmd.trim() : ""
 
   const iconOf = isDownload ? "cloud-download-outline" : part.name === "runner_exec" ? "console" : "cloud-upload-outline"
