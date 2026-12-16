@@ -1,5 +1,5 @@
 /**
- * toolflow: the `write_file` / `edit_file` / `delete_file` / `download_file` / `run_javascript` user-confirmation bridge (inline in the tool_call card, no dialog).
+ * toolflow: the `write_file` / `edit_file` / `delete_file` / `download_file` / `zip_directory` / `run_javascript` user-confirmation bridge (inline in the tool_call card, no dialog).
  * Two-layer approval (highest priority first):
  *   1. App-level auto-approve switch (settings.autoApproveWrites) → short-circuit pass, never queued;
  *   2. Per-card confirmation (default): the pending queue matches by toolCallId to the owning tool card, which shows
@@ -7,7 +7,8 @@
  * A pending item is the "awaiting confirmation" state itself (same shape as formflow; tool cards query the queue by toolCallId to render buttons);
  * "don't ask again in this session" and WriteToolScope were removed along with the dialog.
 * The pending union is discriminated on `tool`: write/edit/download carry path/url/overwrite, delete carries path + the frozen
- * `isDirectory` flag (drives the ToolDetail approvalNote warning copy), run_javascript carries the frozen `code` snapshot,
+ * `isDirectory` flag (drives the ToolDetail approvalNote warning copy), zip_directory carries the frozen dir/output + the
+ * request-time plan counts (approvalNote copy), run_javascript carries the frozen `code` snapshot,
  * runner_upload carries the frozen file list + destination, runner_download carries the staging dir + per-file overwrite flags.
  * Download-only transient channel: `progress` (toolCallId → bytes) is fed by the blob-util stream progress handler while a
  * download runs; in-memory display only (never persisted, cleared when the tool settles), read by the card only at Running.
@@ -97,10 +98,29 @@ export interface PendingDeleteConfirmation extends PendingBase {
   isDirectory: boolean
 }
 
+/**
+ * zip_directory (rule 43): packs a Project directory into a .zip inside the Project, so it is a write
+ * confirmation card. The frozen snapshot is the resolved dir + output (rule 4); the walk + zipSync + write run
+ * at Approve time, and the request-time plan counts ride the card as the approvalNote ("N files · M bytes as
+ * of request time. The archive is created after approval.").
+ */
+export interface PendingZipConfirmation extends PendingBase {
+  tool: "zip_directory"
+  /** Project-relative source directory (`.` = project root) */
+  dir: string
+  /** Project-relative output .zip path (resolved, `.zip` suffix normalized) */
+  output: string
+  overwrite: boolean
+  /** Request-time plan counts (display only - the archive is built after approval) */
+  fileCount: number
+  totalBytes: number
+}
+
 export type PendingToolConfirmation =
   | PendingWriteConfirmation
   | PendingEvalConfirmation
   | PendingDeleteConfirmation
+  | PendingZipConfirmation
   | PendingRunnerUpload
   | PendingRunnerDownload
 
@@ -129,6 +149,7 @@ req:
     | Omit<PendingWriteConfirmation, "id" | "createdAt">
     | Omit<PendingEvalConfirmation, "id" | "createdAt">
     | Omit<PendingDeleteConfirmation, "id" | "createdAt">
+    | Omit<PendingZipConfirmation, "id" | "createdAt">
     | Omit<PendingRunnerUpload, "id" | "createdAt">
     | Omit<PendingRunnerDownload, "id" | "createdAt">
 ): Promise<boolean> {
@@ -166,6 +187,11 @@ export function requestDownloadConfirmation(
 
 /** Same bridge again (auto-approve governs it too); the card renders [Reject][Approve] and carries the frozen code snapshot */
 export function requestEvalConfirmation(req: Omit<PendingEvalConfirmation, "id" | "createdAt">): Promise<boolean> {
+  return requestConfirmation(req)
+}
+
+/** zip_directory approval (rule 43): the .zip lands in the Project, so this is the write bridge (auto-approve governs it too) */
+export function requestZipConfirmation(req: Omit<PendingZipConfirmation, "id" | "createdAt">): Promise<boolean> {
   return requestConfirmation(req)
 }
 

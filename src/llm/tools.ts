@@ -1,11 +1,11 @@
 /**
- * The fixed nine tools: read_file / list_files / search_files / write_file / edit_file / delete_file / download_file / show_form /
+ * The fixed ten tools: read_file / list_files / search_files / write_file / edit_file / delete_file / download_file / zip_directory / show_form /
  * run_javascript, plus the remote runner quartet list_runners / runner_upload / runner_exec / runner_download (rule 40;
  * absent from the list unless the feature is enabled AND an endpoint is configured).
  * Hand-written JSON Schema (replacing the AI SDK's tool()/zodSchema()) + executors;
  * scope locked to the Project directory, the git repository internals (`.git`) are off-limits (all other hidden files/dirs are allowed;
  * app state lives outside the Project in project-meta/, so nothing else needs reserving);
- * write_file / edit_file / delete_file / download_file go through user confirmation (toolflow two-layer approval: app-level auto-pass / per-card confirmation);
+ * write_file / edit_file / delete_file / download_file / zip_directory go through user confirmation (toolflow two-layer approval: app-level auto-pass / per-card confirmation);
  * reads above 64KB are truncated; read/edit/search/show_form gate on CONTENT (a NUL probe on the
  * already-decoded text, see core/file-sniff.ts) rather than an extension whitelist, with pre-read
  * size caps (8 MB read / 512 KB edit) bounding the cost of deciding;
@@ -22,15 +22,17 @@
  */
 import ReactNativeBlobUtil from "react-native-blob-util"
 import type { ToolCallKind } from "../core/chats"
-import { joinPath, readText, listDir, writeText, exists, isDirectory, statOf, moveInto, unlink, unlinkRecursive } from "../core/fs"
-import { projectRoot } from "../core/projects"
-import { normalizeRelativePath, isLikelyBinaryExtension, matchGlob, RESERVED_SEGMENTS } from "../core/paths"
+import { joinPath, readText, listDir, writeText, writeU8, exists, isDirectory, statOf, moveInto, unlink, unlinkRecursive } from "../core/fs"
+import { projectRoot, getProject } from "../core/projects"
+import { normalizeRelativePath, isLikelyBinaryExtension, matchGlob, sanitizeFilename, RESERVED_SEGMENTS } from "../core/paths"
 import { detectContentKind, contentRejectionMessage } from "../core/file-sniff"
 import { stageDownloadTmp } from "../core/import-export"
+import { collectDirForZip, packDirToZip, resolveZipRelPath } from "../core/zip-pack"
 import {
   requestWriteConfirmation,
   requestDeleteConfirmation,
   requestDownloadConfirmation,
+  requestZipConfirmation,
   requestEvalConfirmation,
   requestRunnerUploadConfirmation,
   requestRunnerDownloadConfirmation,
@@ -634,6 +636,83 @@ export function buildTools(projectId: string): ToolDef[] {
           clearDownloadProgress(ctx.toolCallId)
           await unlink(tmpPath).catch(() => 0)
         }
+      },
+    },
+
+    {
+      name: "zip_directory",
+      description:
+        "Compress a Project directory into a .zip archive inside the Project workspace. The archive's first level is the " +
+        "directory's direct contents - the directory itself is NOT added as a wrapper folder. `dir` is a directory " +
+        "relative to the Project root (`.` is the root); `output` is the .zip file to write (default: `<dir name>.zip` " +
+        "next to the directory). The user is asked to confirm before the archive is created (skipped when auto-approval " +
+        "is enabled); an existing file at the output path is overwritten only after approval. Limits: 128 MB / 10000 " +
+        "files. Empty directories are not stored and `.git` is excluded.",
+      parameters: {
+        type: "object",
+        properties: {
+          dir: { type: "string", description: "Project-relative directory to compress (e.g. `.` or `src`)" },
+          output: {
+            type: "string",
+            description: "Project-relative .zip path to write (default: `<dir name>.zip` next to the directory)",
+          },
+        },
+        required: ["dir"],
+      },
+      execute: async (args, ctx) => {
+        const dirRaw = asString(args.dir).trim() || "."
+        const dirAbs = resolveZipRelPath(root, dirRaw)
+        if (!dirAbs) return { ok: false, error: `Path is reserved and cannot be accessed by tools: ${dirRaw}` }
+        if (!(await exists(dirAbs))) return { ok: false, error: `Path not found: ${dirRaw}` }
+        if (!(await isDirectory(dirAbs))) return { ok: false, error: `Path is a file, not a directory: ${dirRaw}` }
+
+        // Output: explicit arg (`.zip` suffix normalized) > `<dir>.zip` beside the directory > the project display name at the root
+        const dirRel = normalizeRelativePath(dirRaw)
+        const outRaw = asString(args.output).trim()
+        let outRel: string
+        if (outRaw) {
+          outRel = /\.zip$/i.test(outRaw) ? outRaw : `${outRaw}.zip`
+        } else if (dirRel) {
+          outRel = `${dirRel}.zip`
+        } else {
+          const proj = await getProject(projectId)
+          outRel = `${sanitizeFilename(proj?.displayName || "project") || "project"}.zip`
+        }
+        const outAbs = resolveZipRelPath(root, outRel)
+        if (!outAbs) return { ok: false, error: `Path is reserved and cannot be accessed by tools: ${outRel}` }
+        if (await isDirectory(outAbs)) return { ok: false, error: `Output path is a directory: ${outRel}` }
+        // An output landing inside the packed tree must never zip its own stale self
+        const excludeAbs = outAbs.startsWith(`${dirAbs}/`) ? outAbs : undefined
+
+        // Request-time count-only plan (statOf, no content read) = the numbers shown in the approval note
+        const plan = await collectDirForZip(dirAbs, { excludeAbs, read: false })
+        if (!plan.ok) return { ok: false, error: plan.error }
+        if (plan.files.length === 0) return { ok: false, error: `Nothing to zip at ${dirRaw}` }
+
+        const overwrite = await exists(outAbs)
+        const approved = await requestZipConfirmation({
+          tool: "zip_directory",
+          toolCallId: ctx.toolCallId,
+          projectId,
+          convId: ctx.convId,
+          dir: dirRel || ".",
+          output: outRel,
+          overwrite,
+          fileCount: plan.files.length,
+          totalBytes: plan.totalBytes,
+        })
+        if (!approved) return { ok: false, rejected: true, error: "The user rejected this write request" }
+
+        // Approve runs the walk + pack + write against the frozen dir/output (rule 4: the request-time counts may drift, the note says so)
+        const packed = await packDirToZip(dirAbs, { excludeAbs })
+        if (!packed.ok) return { ok: false, error: packed.error }
+        const zip = packed.zip ?? new Uint8Array(0)
+        try {
+          await writeU8(outAbs, zip)
+        } catch (err: any) {
+          return { ok: false, error: `Write failed: ${err?.message ?? String(err)}` }
+        }
+        return { ok: true, path: outRel, files: packed.files.length, bytes: zip.length }
       },
     },
 

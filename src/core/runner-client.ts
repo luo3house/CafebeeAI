@@ -20,7 +20,7 @@ import { runnerRequest } from "react-native-runner-http"
 import { ensureDir, exists, isDirectory, joinPath, listDir, readU8, statOf, unlink, unlinkRecursive, writeU8 } from "./fs"
 import { projectRoot } from "./projects"
 import { sweepShareCache } from "./import-export"
-import { RESERVED_SEGMENTS } from "./paths"
+import { RESERVED_SEGMENTS, normalizeRelativePath } from "./paths"
 import { kRunnerCaStore } from "./runner-ca"
 import { isSecureUrl, kRunnerRegistry, type RunnerRecord } from "./runners"
 import { bytesToBase64, pemToBytes } from "./runner-tls"
@@ -144,7 +144,9 @@ interface PackPlan {
  */
 export async function packProjectPath(projectId: string, relPath: string): Promise<PackPlan> {
   const root = projectRoot(projectId)
-  const clean = relPath.replace(/^\.\/+/, "").replace(/\/+$/, "")
+  // normalizeRelativePath clamps `..` at the root - a raw join would let `project_path: "../.."` walk OUT of the
+  // Project (rule 3 locks every file tool to the Project directory).
+  const clean = normalizeRelativePath(relPath.replace(/^\.\/+/, "").replace(/\/+$/, ""))
   if (clean.split("/").some((seg) => RESERVED_SEGMENTS.has(seg))) {
     return { ok: false, error: `Path is reserved and cannot be uploaded: ${relPath}`, files: [], totalBytes: 0 }
   }

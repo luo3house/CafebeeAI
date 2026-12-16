@@ -1,7 +1,7 @@
 /**
  * Tool detail page: opened by tapping a tool_call card's title row (view-only snapshot; pending-confirmation write/edit cards
- * keep their inline preview instead - that tap belongs to the approval flow; the pending delete and download cards instead route
- * here with an approvalNote, so every delete/download tap - pending, running or terminal - shows details on this single screen).
+ * keep their inline preview instead - that tap belongs to the approval flow; the pending delete, download and zip cards instead route
+ * here with an approvalNote, so every delete/download/zip tap - pending, running or terminal - shows details on this single screen).
  * Full markdown H1+H2/paragraph structure shows everything the one-line cards truncate: card indicator, persisted status + call id,
  * every input arg, output result, error.
  * Same full-screen recipe as AnswerFull/ReasoningFull: headerShown:false + own Appbar, selectable text, non-compact typography.
