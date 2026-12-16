@@ -34,8 +34,10 @@ import {
 import { RUNNER_LIMITS, type RunnerErrorCode, type RunnerResult } from "../core/runner-protocol"
 
 export interface UploadManifestEntry {
-  /** Project-relative source path (file or directory) */
-  projectPath: string
+  /** Project-relative naming root (entry names in the runner workspace are paths relative to it; rule 43 grammar) */
+  base: string
+  /** Project-relative selected items; omitted = everything under `base` */
+  paths?: string[]
   /** Destination path inside the runner workspace */
   runnerPath: string
   files: { projectPath: string; bytes: number }[]
@@ -210,6 +212,10 @@ function releaseOnRunner(runnerId: string, envId: string): Promise<void> {
 }
 
 /** Re-create the env and re-push everything previously uploaded, in order. */
+function manifestLabel(entry: UploadManifestEntry): string {
+  return entry.paths && entry.paths.length > 0 ? entry.paths.join(", ") : entry.base
+}
+
 async function replay(
   projectId: string,
   convId: string,
@@ -226,12 +232,12 @@ async function replay(
 
   let reuploaded = 0
   for (const entry of manifest) {
-    const packed = await packProjectPath(projectId, entry.projectPath)
+    const packed = await packProjectPath(projectId, entry.base, entry.paths)
     if (!packed.ok || !packed.zipPath) {
       return {
         ok: false,
         code: "internal",
-        error: `The environment was recreated but "${entry.projectPath}" could not be re-uploaded: ${packed.error ?? "unknown error"}. Re-upload it explicitly.`,
+        error: `The environment was recreated but "${manifestLabel(entry)}" could not be re-uploaded: ${packed.error ?? "unknown error"}. Re-upload it explicitly.`,
       }
     }
     const uploaded = await runnerUploadZip(runner, created.value.envId, packed.zipPath, entry.runnerPath, signal)
@@ -240,7 +246,7 @@ async function replay(
       return {
         ok: false,
         code: uploaded.code,
-        error: `The environment was recreated but "${entry.projectPath}" failed to upload: ${uploaded.error}`,
+        error: `The environment was recreated but "${manifestLabel(entry)}" failed to upload: ${uploaded.error}`,
       }
     }
     reuploaded++
@@ -261,9 +267,9 @@ export interface RunnerUploadOutcome {
   note?: string
 }
 
-/** Zip a Project path locally first: the human approves the file list, and packing also validates the caps. */
-export async function prepareUpload(projectId: string, projectPath: string) {
-  return packProjectPath(projectId, projectPath)
+/** Zip a Project selection locally first: the human approves the file list, and packing also validates the caps. */
+export async function prepareUpload(projectId: string, base: string, paths?: string[]) {
+  return packProjectPath(projectId, base, paths)
 }
 
 /**
@@ -273,7 +279,7 @@ export function runUpload(
   projectId: string,
   convId: string,
   runner: RunnerRecord,
-  projectPath: string,
+  selection: { base: string; paths?: string[] },
   runnerPath: string,
   zipPath: string,
   files: { projectPath: string; bytes: number }[],
@@ -311,7 +317,7 @@ export function runUpload(
 
     // Record the manifest for future replays (a re-upload of the same runnerPath replaces its entry).
     env.manifest = env.manifest.filter((m) => m.runnerPath !== runnerPath)
-    env.manifest.push({ projectPath, runnerPath, files })
+    env.manifest.push({ ...selection, runnerPath, files })
     env.lastUsedAt = Date.now()
 
     return { ok: true, files: uploaded.value?.files ?? files.length, bytes: uploaded.value?.bytes, note }

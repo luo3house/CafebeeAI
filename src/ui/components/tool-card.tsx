@@ -12,6 +12,9 @@
  *   the overwrite warning + "The file is downloaded after approval." - no content detail exists because the fetch only
  *   happens once approved); while Running the card carries one progress line `done / total` (total "?" when unknown).
  *   At Done the indicator shows the downloaded size (icon unchanged).
+ * - zip_directory: [Reject][Approve] hub like the write card; the body tap is the unified ToolDetail screen (approvalNote =
+ *   the overwrite warning + "N files · M bytes as of request time. The archive is created after approval."); at Done the
+ *   indicator shows the archive size (icon unchanged). Detail row = `Target: <base> → <output>`.
  * - show_form: while suspended = same hub form as the write card: status (icon + "Pending") on the title row, a "Source: inline | <path>" detail row,
  *   [Reject][Open] TagButton pills below.
  *   The model-supplied `title` arg is never rendered on the card (it would unbalance the title row); it surfaces only as the FormFull Appbar header.
@@ -42,6 +45,7 @@ import {
   type WriteToolName,
   type PendingWriteConfirmation,
   type PendingDeleteConfirmation,
+  type PendingZipConfirmation,
   type PendingRunnerUpload,
   type PendingRunnerDownload,
 } from "../../state/toolflow"
@@ -68,6 +72,7 @@ export const NAME_LABEL: Record<MessagePartToolCall["name"], string> = {
   edit_file: "Edit file",
   delete_file: "Delete file",
   download_file: "Download file",
+  zip_directory: "Zip directory",
   show_form: "Show form",
   run_javascript: "Run JavaScript",
   list_runners: "List runners",
@@ -137,6 +142,10 @@ export function ToolCard({
 
   if (part.name === "download_file") {
     return <DownloadToolCard part={part} interactive={interactive} debugPending={debugDownloadPending} debugProgress={debugDownloadProgress} />
+  }
+
+  if (part.name === "zip_directory") {
+    return <ZipToolCard part={part} interactive={interactive} />
   }
 
   if (part.name === "write_file" || part.name === "edit_file" || part.name === "delete_file") {
@@ -414,8 +423,8 @@ function WritePreviewDialog({
   )
 }
 
-/** download_file success indicator text = downloaded size (icon stays the Done icon); null = fall back to "Done" */
-function downloadedBytesLabel(part: MessagePartToolCall): string | null {
+/** download_file / zip_directory success indicator text = result `bytes` as a size (icon stays the Done icon); null = fall back to "Done" */
+function resultBytesLabel(part: MessagePartToolCall): string | null {
   if (part.status !== "ok" || typeof part.result !== "string") return null
   try {
     const value = JSON.parse(part.result) as { bytes?: unknown }
@@ -556,7 +565,7 @@ function DownloadToolCard({
   // while the transfer is in flight one progress line rides on top (transient toolflow progress, never persisted).
   const statusColor = part.status === "error" || part.status === "rejected" ? theme.colors.error : theme.colors.onSurfaceVariant
   const statusMeta = part.status ? STATUS_META[part.status] : STATUS_META.running
-  const statusText = isCancelledError(part) ? "Cancelled" : part.status === "ok" ? downloadedBytesLabel(part) ?? statusMeta.label : statusMeta.label
+  const statusText = isCancelledError(part) ? "Cancelled" : part.status === "ok" ? resultBytesLabel(part) ?? statusMeta.label : statusMeta.label
   const live = part.status === "running" ? flowSnap.progress[part.id] : undefined
   const received = live?.received ?? (part.status === "running" ? debugProgress?.received : undefined)
   const total = live?.total ?? (live ? 0 : debugProgress?.total ?? 0)
@@ -572,6 +581,129 @@ function DownloadToolCard({
       ) : null}
       {part.result ? (
         <Text style={[cardFonts(theme).line, { color: theme.colors.onSurfaceVariant }]} numberOfLines={1}>
+          Result: {stripParenthetical(part.result)}
+        </Text>
+      ) : null}
+      {part.error ? (
+        <Text style={[cardFonts(theme).line, { color: theme.colors.error }]} numberOfLines={1}>
+          Error: {part.error}
+        </Text>
+      ) : null}
+    </View>
+  )
+}
+
+/** zip_directory result JSON (`{ ok, path, files, bytes }`); the output path feeds the detail row when the arg was defaulted */
+function resultPathOf(part: MessagePartToolCall): string {
+  if (typeof part.result !== "string") return ""
+  try {
+    const value = JSON.parse(part.result) as { path?: unknown }
+    return typeof value?.path === "string" ? value.path : ""
+  } catch {
+    return ""
+  }
+}
+
+/**
+ * zip_directory hub card (rule 43): pending = [Reject][Approve] (Approve runs the walk + zipSync + write of the frozen
+ * base/paths/output); the title/detail tap is the unified ToolDetail screen like every other card (the pending carries the
+ * approvalNote there - overwrite warning + "N files · M bytes as of request time. The archive is created after
+ * approval."); Done = the archive size as the indicator (icon unchanged). Detail row = `Target: <base> → <output>`.
+ */
+function ZipToolCard({ part, interactive }: { part: MessagePartToolCall; interactive: boolean }) {
+  const theme = useTheme()
+  const navigation = useNavigation<any>()
+  const flowSnap = useSnapshot(toolflow)
+  const pending = flowSnap.pending.find((p): p is PendingZipConfirmation => p.toolCallId === part.id && p.tool === "zip_directory")
+
+  const neutral = theme.colors.onSurfaceVariant
+  const baseArg = typeof part.args.base === "string" && part.args.base ? part.args.base : "."
+  const outArg = typeof part.args.output === "string" ? part.args.output : ""
+  const output = pending?.output || outArg || resultPathOf(part)
+  const approvalNote = pending
+    ? `${pending.overwrite ? "This file already exists and will be overwritten once approved. " : ""}${
+        pending.fileCount === 1 ? "1 file" : `${pending.fileCount} files`
+      } · ${formatBytes(pending.totalBytes)} as of request time. The archive is created after approval.`
+    : undefined
+  const openDetail = (indicator: string) => navigation.navigate("ToolDetail", { part, indicator, approvalNote })
+
+  const titleRow = (statusIcon: string, statusLabel: string, statusColor: string) => (
+    <View style={styles.titleRow}>
+      <View style={styles.metaRow}>
+        <Icon source="folder-zip-outline" size={14} color={neutral} />
+        <Text style={[cardFonts(theme).name, { color: neutral }]} numberOfLines={1}>
+          {NAME_LABEL.zip_directory}
+        </Text>
+      </View>
+      <View style={styles.metaRow}>
+        <Icon source={statusIcon} size={14} color={statusColor} />
+        <Text style={[cardFonts(theme).status, { color: statusColor }]}>{statusLabel}</Text>
+      </View>
+    </View>
+  )
+
+  const detailRows = (
+    <Text style={[cardFonts(theme).line, { color: neutral }]} numberOfLines={1}>
+      Target: {pending?.base || baseArg} → {output || "auto"}
+    </Text>
+  )
+
+  // Awaiting confirmation on the newest record: title + detail rows tap into the unified ToolDetail screen (with the
+  // approval note); buttons stand independently outside (prevents double event delivery) and settle at a single click.
+  if (pending && interactive) {
+    return (
+      <View style={[styles.container, { backgroundColor: theme.colors.surfaceVariant }]}>
+        <AppPressable onPress={() => openDetail(AWAITING_META.label)}>
+          {titleRow(AWAITING_META.icon, AWAITING_META.label, neutral)}
+          {detailRows}
+        </AppPressable>
+        <View style={styles.btnRow}>
+          <TagButton
+            label="Reject"
+            tone="danger"
+            onPress={() => {
+              const p = pending
+              if (!p) return
+              resolveWriteConfirmation(p.id, false)
+            }}
+          />
+          <TagButton
+            label="Approve"
+            onPress={() => {
+              const p = pending
+              if (!p) return
+              resolveWriteConfirmation(p.id, true)
+            }}
+          />
+        </View>
+      </View>
+    )
+  }
+
+  // Awaiting confirmation but not on the newest record (theoretically should not happen): no buttons, keep only the status row
+  if (pending) {
+    return (
+      <View style={[styles.container, { backgroundColor: theme.colors.surfaceVariant }]}>
+        <AppPressable onPress={() => openDetail(AWAITING_META.label)}>
+          {titleRow(AWAITING_META.icon, AWAITING_META.label, neutral)}
+        </AppPressable>
+        {detailRows}
+      </View>
+    )
+  }
+
+  // Running / terminal: the ordinary one-line tool card; user_cancelled-class errors display "Cancelled";
+  // a successful zip carries the archive size as the indicator text instead of "Done" (icon unchanged).
+  const statusColor = part.status === "error" || part.status === "rejected" ? theme.colors.error : neutral
+  const statusMeta = part.status ? STATUS_META[part.status] : STATUS_META.running
+  const statusText = isCancelledError(part) ? "Cancelled" : part.status === "ok" ? resultBytesLabel(part) ?? statusMeta.label : statusMeta.label
+
+  return (
+    <View style={[styles.container, { backgroundColor: theme.colors.surfaceVariant }]}>
+      <AppPressable onPress={() => openDetail(statusText)}>{titleRow(statusMeta.icon, statusText, statusColor)}</AppPressable>
+      {detailRows}
+      {part.result ? (
+        <Text style={[cardFonts(theme).line, { color: neutral }]} numberOfLines={1}>
           Result: {stripParenthetical(part.result)}
         </Text>
       ) : null}
@@ -721,7 +853,13 @@ function RunnerToolCard({ part, interactive }: { part: MessagePartToolCall; inte
   const isDownload = !!pendingDownload
 
   const targetArg = typeof part.args.runner_path === "string" ? part.args.runner_path : ""
-  const projectArg = typeof part.args.project_path === "string" ? part.args.project_path : ""
+  // New grammar (rule 43) reads `base`; the `project_path` fallback keeps OLD historical records renderable (display only).
+  const projectArg =
+    typeof part.args.base === "string" && part.args.base
+      ? part.args.base
+      : typeof part.args.project_path === "string"
+        ? part.args.project_path
+        : ""
   const cmdArg = typeof part.args.cmd === "string" ? part.args.cmd.trim() : ""
 
   const iconOf = isDownload ? "cloud-download-outline" : part.name === "runner_exec" ? "console" : "cloud-upload-outline"
