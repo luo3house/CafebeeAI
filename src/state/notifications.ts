@@ -2,7 +2,7 @@
  * Completion notifications (opt-in) + battery-optimization helpers.
  * - Notify while the app is in the background (unchanged semantics) OR, in the foreground, when the finished
  *   session is NOT the bound conversation (rule 39: a reply elsewhere in the app must summon too); states:
- *   turn done / turn failed / waiting on a human (pending write confirmation or form). User-stop is a
+ *   turn done / turn failed / waiting on a human (a pending tool approval). User-stop is a
  *   foreground action on the bound session and never notifies.
  * - One notification per conversation (payload id = convId): later events replace earlier ones.
  * - Opt-in: settings.completionNotifications (default off, persisted in app-settings.json). Every post is
@@ -83,7 +83,7 @@ export function notifyTurnFinished(projectId: string, convId: string, kind: "don
   void postSessionNotification(projectId, convId, kind)
 }
 
-/** A tool card / form started waiting on the user: background, or foreground while another conversation is bound */
+/** A tool card started waiting on the user: background, or foreground while another conversation is bound */
 export function notifyHumanWait(projectId: string, convId: string): void {
   if (!settings.completionNotifications) return
   if (!appInBackground() && isBoundConversation(projectId, convId)) return

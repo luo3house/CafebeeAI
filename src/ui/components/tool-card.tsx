@@ -15,9 +15,8 @@
  * - zip_directory: [Reject][Approve] hub like the write card; the body tap is the unified ToolDetail screen (approvalNote =
  *   the overwrite warning + "N files · M bytes as of request time. The archive is created after approval."); at Done the
  *   indicator shows the archive size (icon unchanged). Detail row = `Target: <base> → <output>`.
- * - show_form: while suspended = same hub form as the write card: status (icon + "Pending") on the title row, a "Source: inline | <path>" detail row,
- *   [Reject][Open] TagButton pills below.
- *   The model-supplied `title` arg is never rendered on the card (it would unbalance the title row); it surfaces only as the FormFull Appbar header.
+ * - Unknown tool names (retired show_form history / foreign names from imported files): a generic read-only card -
+ *   title row only (raw name + status), no detail rows, no buttons; body tap opens the full-screen ToolDetail.
  * Unified across ALL cards: the status indicator (icon + label) always sits on the **right of the title row**;
  * the label vocabulary is fixed with no detail suffixes - Pending (awaiting approval) / Running (incl. tool calls queued for execution) /
  * Done / Failed / Rejected / Cancelled; a submitted form is just Done. Exception: write_file/edit_file at Done shows the changed line count
@@ -38,7 +37,6 @@ import { DialogButton } from "./dialog-button"
 import { useSnapshot } from "valtio"
 import { fs } from "../../app/app.ui.theme"
 import type { MessagePartToolCall } from "../../core/chats"
-import { formflow, rejectForm } from "../../state/formflow"
 import {
   toolflow,
   resolveWriteConfirmation,
@@ -50,7 +48,7 @@ import {
   type PendingRunnerDownload,
 } from "../../state/toolflow"
 import { showNotice } from "../../state/notice"
-import { formatBytes, utf8ByteLength } from "../../llm/form-doc"
+import { formatBytes } from "../../core/format"
 import { AppDialog } from "./app-dialog"
 import { AppPressable } from "./app-pressable"
 import { ConfirmDialog } from "./confirm-dialog"
@@ -64,7 +62,7 @@ const cardFonts = (theme: MD3Theme) => ({
   line: { fontSize: fs(theme, 12), lineHeight: fs(theme, 16), marginTop: 2 },
 })
 
-export const NAME_LABEL: Record<MessagePartToolCall["name"], string> = {
+export const NAME_LABEL: Record<string, string> = {
   read_file: "Read file",
   write_file: "Write file",
   list_files: "List files",
@@ -73,7 +71,6 @@ export const NAME_LABEL: Record<MessagePartToolCall["name"], string> = {
   delete_file: "Delete file",
   download_file: "Download file",
   zip_directory: "Zip directory",
-  show_form: "Show form",
   run_javascript: "Run JavaScript",
   list_runners: "List runners",
   runner_upload: "Upload to runner",
@@ -128,15 +125,17 @@ export function ToolCard({
   debugDownloadPending?: ToolCardDebugDownloadPending
   debugDownloadProgress?: ToolCardDebugDownloadProgress
 }) {
-  const theme = useTheme()
-  const navigation = useNavigation<any>()
-  const openDetail = (indicator: string) => navigation.navigate("ToolDetail", { part, indicator })
-
-  if (part.name === "show_form") return <FormToolCard part={part} interactive={interactive} />
-
   if (part.name === "run_javascript") return <RunJsToolCard part={part} interactive={interactive} />
 
-  if (part.name === "runner_upload" || part.name === "runner_exec" || part.name === "runner_download") {
+  if (part.name === "runner_exec") {
+    return (
+      <GenericGateToolCard part={part} interactive={interactive}>
+        <RunnerToolCard part={part} interactive={interactive} />
+      </GenericGateToolCard>
+    )
+  }
+
+  if (part.name === "runner_upload" || part.name === "runner_download") {
     return <RunnerToolCard part={part} interactive={interactive} />
   }
 
@@ -152,7 +151,25 @@ export function ToolCard({
     return <WriteToolCard part={part} interactive={interactive} debugPending={debugWritePending} />
   }
 
-  // Status colors follow semantics rather than accent colors: done/running use neutral text colors (the icon already conveys the meaning), only failed and rejected use error;
+  // Unknown tool name (retired show_form history / foreign names from imported files): generic read-only card -
+  // title row only (raw name + status), no detail rows, no buttons; body tap opens the full-screen ToolDetail.
+  if (!(part.name in NAME_LABEL)) {
+    return <UnknownToolCard part={part} />
+  }
+
+  // read_file / list_files / search_files / list_runners: plain card, wrapped by the generic agent-mode gate
+  return (
+    <GenericGateToolCard part={part} interactive={interactive}>
+      <PlainToolCard part={part} />
+    </GenericGateToolCard>
+  )
+}
+
+/** The pre-gate rendering of a plain tool (Target/Result/Error rows) - see the GenericGateToolCard wrapper. */
+function PlainToolCard({ part }: { part: MessagePartToolCall }) {
+  const theme = useTheme()
+  const navigation = useNavigation<any>()
+  const openDetail = (indicator: string) => navigation.navigate("ToolDetail", { part, indicator })
   // never primary/tertiary (harsh dark blue under light themes, and tertiary leans purple under dark themes)
   const statusColor = part.status === "error" || part.status === "rejected" ? theme.colors.error : theme.colors.onSurfaceVariant
 
@@ -199,6 +216,75 @@ export function ToolCard({
 }
 
 const isCancelledError = (part: MessagePartToolCall): boolean => part.status === "error" && (part.error ?? "").startsWith("user_cancelled")
+
+/**
+ * Generic agent-mode gate wrapper (read_file / list_files / search_files / list_runners / runner_exec):
+ * while a PendingGenericConfirmation is queued for this toolCallId, the card renders as the generic hub -
+ * title row + `Target:` line, body tap opens the ToolDetail page (approvalNote "The call runs after
+ * approval."), and [Reject][Approve] pills below (only on the newest record's pending card). Once resolved
+ * (or when the mode auto-approved the call, so no pending ever appears) it renders the plain children card.
+ * Approve runs the call with its original arguments (reads are non-destructive - nothing is frozen).
+ */
+function GenericGateToolCard({
+  part,
+  interactive,
+  children,
+}: {
+  part: MessagePartToolCall
+  interactive: boolean
+  children: React.ReactNode
+}) {
+  const theme = useTheme()
+  const navigation = useNavigation<any>()
+  const flowSnap = useSnapshot(toolflow)
+  const GENERIC_GATE_NAMES: readonly string[] = ["read_file", "list_files", "search_files", "list_runners", "runner_exec"]
+  const pending = flowSnap.pending.find(
+    (p) => p.toolCallId === part.id && (GENERIC_GATE_NAMES as readonly string[]).includes(p.tool as string)
+  )
+  if (!pending) return <>{children}</>
+
+  const neutral = theme.colors.onSurfaceVariant
+  const statusColor = neutral
+  const argsText =
+    Object.entries(part.args)
+      .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
+      .join(", ") || "(no args)"
+  return (
+    <View style={[styles.container, { backgroundColor: theme.colors.surfaceVariant }]}>
+      <AppPressable
+        onPress={() =>
+          navigation.navigate("ToolDetail", {
+            part,
+            indicator: AWAITING_META.label,
+            approvalNote: "The call runs after approval.",
+          })
+        }
+      >
+        <View style={styles.titleRow}>
+          <View style={styles.metaRow}>
+            <Icon source="cog-outline" size={14} color={neutral} />
+            <Text style={[cardFonts(theme).name, { color: neutral }]} numberOfLines={1}>
+              {NAME_LABEL[part.name] ?? part.name}
+            </Text>
+          </View>
+          <View style={styles.metaRow}>
+            <Icon source={AWAITING_META.icon} size={14} color={statusColor} />
+            <Text style={[cardFonts(theme).status, { color: statusColor }]}>{AWAITING_META.label}</Text>
+          </View>
+        </View>
+      </AppPressable>
+      <Text style={[cardFonts(theme).line, { color: neutral }]} numberOfLines={1}>
+        Target: {argsText}
+      </Text>
+      {interactive ? (
+        <View style={styles.btnRow}>
+          <TagButton label="Reject" tone="danger" onPress={() => resolveWriteConfirmation(pending.id, false)} />
+          <TagButton label="Approve" onPress={() => resolveWriteConfirmation(pending.id, true)} />
+        </View>
+      ) : null}
+    </View>
+  )
+}
 
 /** Result rows never show parenthetical details (the write/edit indicator already carries the count) */
 function stripParenthetical(text: string): string {
@@ -828,8 +914,8 @@ function RunJsToolCard({ part, interactive }: { part: MessagePartToolCall; inter
  * a title row with the status on the right, one or two detail rows, and (only while Pending) the action row.
  *
  * Per-tool behaviour:
- * - `runner_exec`: never pending (it cannot touch the Project, so it needs no approval); at Done the label shows the
- *   exit code, which is the one number the model and the human both look at.
+ * - `runner_exec`: Runner-class in the agent mode - below All it pauses on the generic [Reject][Approve] gate card
+ *   (GenericGateToolCard); at Done the label shows the exit code, the one number the model and the human both look at.
  * - `runner_upload`: Pending = [Reject][Approve]. The file list and destination are what the human approves.
  * - `runner_download`: Pending = [Reject][Approve] over the staged file list, with the overwrite warning in error
  *   color (same trust shape as the old build write-back it replaces).
@@ -977,121 +1063,33 @@ function parseRunnerResult(result: string | undefined): { exitCode?: unknown; fi
   }
 }
 
-function formErrorLabel(part: MessagePartToolCall): string {
-  if (part.status === "rejected") return "Rejected"
-  const e = part.error ?? ""
-  if (e.startsWith("user_rejected")) return "Rejected"
-  if (e.startsWith("user_cancelled")) return "Cancelled"
-  return "Failed"
-}
-
-function FormToolCard({ part, interactive }: { part: MessagePartToolCall; interactive: boolean }) {
+/**
+ * Generic read-only unknown card (retired show_form history / foreign tool names from imported files):
+ * title row only - raw tool name + status - with NO detail rows and NO buttons; the body tap opens the
+ * full-screen ToolDetail page where the full input/output/error document is readable.
+ */
+function UnknownToolCard({ part }: { part: MessagePartToolCall }) {
   const theme = useTheme()
   const navigation = useNavigation<any>()
-  const flowSnap = useSnapshot(formflow)
-  const [confirmReject, setConfirmReject] = useState(false)
-  const pending = flowSnap.pending.find((p) => p.toolCallId === part.id)
-
-  const htmlArg = typeof part.args.html === "string" ? part.args.html : ""
-  const htmlPathArg = typeof part.args.html_path === "string" ? part.args.html_path : ""
-  // Header detail row: where the form came from - inline HTML ("inline") or the project file path
-  const sourceText = htmlArg ? "inline" : htmlPathArg
-  const sizeBytes = htmlArg ? utf8ByteLength(htmlArg) : flowSnap.sizes[part.id] ?? pending?.sizeBytes ?? 0
-  const sizeLabel = sizeBytes > 0 ? formatBytes(sizeBytes) : ""
-  // The model-supplied show_form `title` is deliberately NOT rendered here: the card title row is always just
-  // "Show form + status", and the title surfaces only where it belongs - the FormFull Appbar header (rule: unified card layout).
-
-  const neutral = theme.colors.onSurfaceVariant
-  let statusIcon = AWAITING_META.icon
-  let statusLabel = AWAITING_META.label
-  let statusColor: string = neutral
-  let showSize = false
-  let extraLine: React.ReactNode = null
-  let actionRow: React.ReactNode = null
-
-  if (pending) {
-    statusIcon = AWAITING_META.icon
-    statusLabel = AWAITING_META.label
-    showSize = !!sizeLabel
-    if (interactive) {
-      actionRow = (
-        <View style={styles.btnRow}>
-          <TagButton label="Reject" tone="danger" onPress={() => setConfirmReject(true)} />
-          <TagButton label="Open" onPress={() => navigation.navigate("FormFull", { toolCallId: part.id })} />
-        </View>
-      )
-    }
-  } else if (part.status === "running") {
-    statusIcon = STATUS_META.running.icon
-    statusLabel = STATUS_META.running.label
-    showSize = !!sizeLabel
-  } else if (part.status === "ok") {
-    statusIcon = STATUS_META.ok.icon
-    statusLabel = STATUS_META.ok.label
-    extraLine = part.result ? (
-      <Text style={[cardFonts(theme).line, { color: neutral }]} numberOfLines={1}>
-        Result: {stripParenthetical(part.result)}
-      </Text>
-    ) : null
-  } else {
-    statusIcon = STATUS_META.error.icon
-    statusLabel = formErrorLabel(part)
-    statusColor = theme.colors.error
-    extraLine = part.error ? (
-      <Text style={[cardFonts(theme).line, { color: theme.colors.error }]} numberOfLines={1}>
-        Error: {part.error}
-      </Text>
-    ) : null
-  }
-
+  const statusMeta = STATUS_META[part.status ?? "running"]
+  const statusColor = part.status === "error" || part.status === "rejected" ? theme.colors.error : theme.colors.onSurfaceVariant
+  const statusText = isCancelledError(part) ? "Cancelled" : statusMeta.label
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.surfaceVariant }]}>
-      <AppPressable onPress={() => navigation.navigate("ToolDetail", { part, indicator: statusLabel })}>
+      <AppPressable onPress={() => navigation.navigate("ToolDetail", { part, indicator: statusText })}>
         <View style={styles.titleRow}>
           <View style={styles.metaRow}>
-            <Icon source="form-select" size={14} color={neutral} />
-            <Text style={[cardFonts(theme).name, { color: neutral, flexShrink: 0 }]} numberOfLines={1}>
-              {NAME_LABEL.show_form}
+            <Icon source="cog-outline" size={14} color={theme.colors.onSurfaceVariant} />
+            <Text style={[cardFonts(theme).name, { color: theme.colors.onSurfaceVariant }]} numberOfLines={1}>
+              {part.name}
             </Text>
           </View>
           <View style={styles.metaRow}>
-            <Icon source={statusIcon} size={14} color={statusColor} />
-            <Text style={[cardFonts(theme).status, { color: statusColor }]} numberOfLines={1}>
-              {statusLabel}
-            </Text>
-            {showSize ? (
-              <Text style={[cardFonts(theme).status, { color: neutral }]} numberOfLines={1}>
-                {sizeLabel}
-              </Text>
-            ) : null}
+            <Icon source={statusMeta.icon} size={14} color={statusColor} />
+            <Text style={[cardFonts(theme).status, { color: statusColor }]}>{statusText}</Text>
           </View>
         </View>
       </AppPressable>
-      {sourceText ? (
-        <Text style={[cardFonts(theme).line, { color: neutral }]} numberOfLines={1}>
-          Source: {sourceText}
-        </Text>
-      ) : null}
-      {extraLine}
-      {actionRow}
-      <AppDialog visible={confirmReject} onDismiss={() => setConfirmReject(false)}>
-        <AppDialog.Title style={dialogCompact.title}>Discard this form?</AppDialog.Title>
-        <AppDialog.Content style={dialogCompact.content}>
-          <Text style={{ color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 14) }}>Anything filled in so far will be lost; the AI will be notified.</Text>
-        </AppDialog.Content>
-        <AppDialog.Actions style={dialogCompact.actions}>
-          <DialogButton onPress={() => setConfirmReject(false)}>Keep filling</DialogButton>
-          <DialogButton
-            textColor={theme.colors.error}
-            onPress={() => {
-              setConfirmReject(false)
-              rejectForm(part.id)
-            }}
-          >
-            Discard
-          </DialogButton>
-        </AppDialog.Actions>
-      </AppDialog>
     </View>
   )
 }

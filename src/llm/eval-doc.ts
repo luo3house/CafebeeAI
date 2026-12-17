@@ -2,13 +2,13 @@
  * HTML document + runner script for `run_javascript` (pure functions, no RN dependency):
  * - The model's code runs as an async function body inside a throwaway hidden WebView document (browser DOM
  *   environment, NOT Node.js), and the return value is serialized back to JSON text.
- * - Sealed with the show_form-style CSP (default-src 'none' / connect-src 'none' - fetch/XHR/WebSocket are all dead);
+ * - Sealed with a strict CSP (default-src 'none' / connect-src 'none' - fetch/XHR/WebSocket are all dead);
  *   script-src carries 'unsafe-eval' because dynamic code execution IS the purpose of this tool - the network seal,
  *   not the script policy, is the security boundary. `alert`/`confirm`/`prompt` are replaced with no-ops: a hidden
  *   WebView must never pop native dialogs (Rule 1) and a blocked dialog would eat the 10s budget.
  * - Result serialization happens in-page: functions/DOM nodes/cycles/BigInt become descriptive placeholders, the JSON
  *   text is capped at EVAL_LIMITS.maxResultBytes (truncated flag, never an error).
- * - Like show_form, model code can also call window.ReactNativeWebView.postMessage directly - the `settled` guard is an
+ * - Model code can also call window.ReactNativeWebView.postMessage directly - the `settled` guard is an
  *   honest boundary at the "convention + result cap" level, not a security sandbox.
  * The code literal is embedded with `<`/`>` escaped, so a `</script>` inside the code cannot break out of the script element.
  * All copy is en-US (Rule 14).

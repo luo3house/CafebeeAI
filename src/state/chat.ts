@@ -14,7 +14,6 @@
  */
 import { proxy, snapshot } from "valtio"
 import { runtime } from "./runtime"
-import { cancelFormsFor } from "./formflow"
 import { cancelWriteConfirmationsFor } from "./toolflow"
 import { kChatStore, lastTerminalAssistantId, type ChatMessage, type Conversation } from "../core/chats"
 import { loadUiState, updateUiState, flushUiState } from "../core/ui-state"
@@ -192,7 +191,7 @@ function dropEntry(entry: SessionEntry): void {
 
 /**
  * Release a conversation (before deletion): bump the generation number so old turns can no longer write state/persist, abort the running request,
- * cancel this conversation's pending forms/write confirmations, and remove the entry. Deleting the disk files is the caller's kChatStore().remove job.
+ * cancel this conversation's pending tool approvals, and remove the entry. Deleting the disk files is the caller's kChatStore().remove job.
  */
 export function releaseConversation(projectId: string, convId: string): void {
   const key = sessionKey(projectId, convId)
@@ -206,7 +205,6 @@ export function releaseConversation(projectId: string, convId: string): void {
   }
   if (entry) {
     entry.stopped = true
-    cancelFormsFor(projectId, convId)
     cancelWriteConfirmationsFor(projectId, convId)
     cancelConversationNotification(convId)
     // The conversation's remote runner environment is destroyed with it (fire-and-forget; rule 40)
@@ -250,7 +248,7 @@ export function setDraft(entry: SessionEntry, text: string): void {
 export async function updateConversationMeta(
   projectId: string,
   convId: string,
-  patch: Partial<Pick<Conversation, "title" | "systemPromptId" | "providerId" | "model" | "summaryAt">>
+  patch: Partial<Pick<Conversation, "title" | "providerId" | "model" | "summaryAt" | "agentModeId">>
 ): Promise<void> {
   const entry = getEntry(projectId, convId)
   if (entry) {

@@ -1,7 +1,7 @@
 /**
  * Content-based "can these contents be fed to the model as text" probe.
  *
- * This replaced the extension whitelist as the read/edit/search/show_form gate: a whitelist can
+ * This replaced the extension whitelist as the read/edit/search gate: a whitelist can
  * never be complete, so it rejected real text (Makefile, extension-less scripts, `.conf`, and - a
  * genuine bug - `.svg`) while happily passing a PNG renamed to `.md`. The gate now looks at content.
  *

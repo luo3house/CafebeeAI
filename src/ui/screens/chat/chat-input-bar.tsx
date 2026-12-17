@@ -29,16 +29,18 @@ type ChatInputBarProps = {
   draftKey: string
   onChangeText: (text: string) => void
   streaming: boolean
-  /** Waiting on a human (this session's pending write confirmation / form to fill): the button is always send —
+  /** Waiting on a human (this session's pending tool approval): the button is always send —
    *  with text, send = preempt the wait and start a new turn; with empty input, tapping does nothing;
    *  while waiting there is nothing running to stop — the stop entry only appears during network streaming/tool execution (abort = reject the card or type-and-send preempt) */
   humanWait: boolean
   moreVisible: boolean
   onToggleMore: () => void
-  /** System Prompt quick switch (rule 35): the button next to "+"; only opens the picker dialog, the CRUD page is reached through the dialog's fixed action.
-   *  The button is NOT an icon font glyph: it renders the bound prompt's first character / initial letter centered inside a round outline circle. */
-  onPickPrompt: () => void
-  promptInitial: string
+  /** Agent Mode quick switch: the roundel next to "+" opens the mode picker page. NOT an icon glyph -
+   *  it renders the bound mode's first character centered in a round outline circle. */
+  onPickMode: () => void
+  modeInitial: string
+  /** Expand editor: opens the full-screen draft editor (only offered while the input is 2+ lines tall) */
+  onExpand: () => void
   onSend: (text: string) => void
   onStop: () => void
 }
@@ -46,7 +48,7 @@ type ChatInputBarProps = {
 const INPUT_LINE_HEIGHT = 21
 const INPUT_MAX_HEIGHT = 120
 
-export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, moreVisible, onToggleMore, onPickPrompt, promptInitial, onSend, onStop }: ChatInputBarProps) {
+export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, moreVisible, onToggleMore, onPickMode, modeInitial, onExpand, onSend, onStop }: ChatInputBarProps) {
   const theme = useTheme()
   const draftSnap = useSnapshot(draftStore, { sync: true })
   const value = draftSnap[draftKey] ?? ""
@@ -60,6 +62,9 @@ export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, mor
     setContentHeight(0)
   }, [draftKey])
   const showStop = streaming && !humanWait
+  // Multi-line detection (content height above one line): the send-side container flips to vertical
+  // and gains an expand button BEFORE (above) the send button; one line = horizontal, send only.
+  const isMultiLine = contentHeight > INPUT_LINE_HEIGHT * 1.5
   const inputFontSize = fs(theme, 15)
   const inputLineHeight = fs(theme, INPUT_LINE_HEIGHT)
   const inputMinHeight = inputLineHeight + 8 * 2
@@ -71,20 +76,11 @@ export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, mor
         {/*
          * The sized circle MUST be the child (the inner Pressable shrink-wraps children; AppPressable's outer
          * View is styling only and never hit-tests - style-on-outer alone would leave a glyph-sized touch area).
-         * hitSlop pads the 28px ring up to a ~44px touch surface matching the neighbouring IconButton.
          */}
-        <AppPressable
-          accessibilityRole="button"
-          onPress={onPickPrompt}
-          pressedStyle={styles.badgePressed}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-        >
+        <AppPressable accessibilityRole="button" onPress={onPickMode} pressedStyle={styles.badgePressed} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
           <View style={[styles.badge, { borderColor: theme.colors.primary }]}>
-            <Text
-              numberOfLines={1}
-              style={[styles.badgeText, { fontSize: fs(theme, 13), lineHeight: fs(theme, 16), color: theme.colors.primary }]}
-            >
-              {promptInitial}
+            <Text numberOfLines={1} style={[styles.badgeText, { fontSize: fs(theme, 13), lineHeight: fs(theme, 16), color: theme.colors.primary }]}>
+              {modeInitial}
             </Text>
           </View>
         </AppPressable>
@@ -104,7 +100,8 @@ export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, mor
           maxFontSizeMultiplier={1.5}
         />
       </View>
-      <View style={styles.side}>
+      <View style={[styles.side, isMultiLine && styles.sideVertical]}>
+        {isMultiLine ? <IconButton icon="fullscreen" size={22} style={styles.icon} onPress={onExpand} /> : null}
         <IconButton icon={showStop ? "stop" : "send"} size={22} style={styles.icon} onPress={showStop ? onStop : () => onSend(value)} />
       </View>
     </View>
@@ -121,8 +118,9 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   side: { flexDirection: "row", alignItems: "center", justifyContent: "center" },
+  sideVertical: { flexDirection: "column" },
   icon: { margin: 0 },
-  // System Prompt quick switch roundel (rule 35): first character / initial of the bound prompt centered in an outlined circle
+  // Agent Mode roundel: first character of the bound mode centered in an outlined circle
   badge: {
     width: 28,
     height: 28,

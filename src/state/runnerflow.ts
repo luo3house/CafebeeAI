@@ -1,7 +1,7 @@
 /**
  * runnerflow: the remote runner's conversation-scoped runtime state (rule 40).
  *
- * Scope is `(projectId, convId)` - the same boundary as `toolflow`/`formflow`, so parallel conversations never share or
+ * Scope is `(projectId, convId)` - the same boundary as `toolflow`, so parallel conversations never share or
  * cancel each other's environments. The MODEL never sees environment ids: it names a runner by registry id (or asks
  * `list_runners`), this module resolves it, creates the environment on first use, and keeps the id here.
  *

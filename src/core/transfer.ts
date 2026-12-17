@@ -40,6 +40,8 @@ export const KIND_APP_SETTINGS = "v1/app_settings"
 export const KIND_TLS_CA = "v1/tls_ca"
 /** Runner registry entries (rule 40). The token is a secret (sentinel unless "Include secrets"). */
 export const KIND_RUNNER = "v1/runner"
+/** Agent mode entries (the "tool mode" feature). No secrets - a permission map is not a secret. */
+export const KIND_AGENT_MODE = "v1/agentmode"
 export const ALL_KINDS = [
   KIND_PROVIDER,
   KIND_GIT_CREDENTIAL,
@@ -48,6 +50,7 @@ export const ALL_KINDS = [
   KIND_APP_SETTINGS,
   KIND_TLS_CA,
   KIND_RUNNER,
+  KIND_AGENT_MODE,
 ] as const
 
 /** True when the value is the sentinel (trim-tolerant) — callers then treat the field as unspecified. */

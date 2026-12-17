@@ -1,7 +1,7 @@
 /**
  * Conversations page: lists all conversations of the current Project with create/switch/rename/delete (CRUD).
  * Row badges for multi-session parallelism WIP (priority: Needs attention > Error > Running):
- * - Needs attention = the conversation has a pending write card awaiting approval / form awaiting fill (derived live from toolflow/formflow pending, not gated by read state);
+ * - Needs attention = the conversation has a pending tool approval (derived live from toolflow pending, not gated by read state);
  * - Error = the last assistant reply failed and is unread (lastAssistantId ≠ lastReadId from the UI state file;
  *   entering the conversation / sending / foreground finalization mark read and clear the badge; a background finalization failure naturally lights it up);
  * - Running = the conversation's turn is in flight (registry entry.streaming, live).
@@ -20,7 +20,6 @@ import { chatSessions, sessionKey, bindConversation, ensureLandingConversationId
 import { kChatStore, type ConversationBrief, type ChatMessage } from "../../../core/chats"
 import { loadProjectUiStates, type ConversationUiState } from "../../../core/ui-state"
 import { toolflow } from "../../../state/toolflow"
-import { formflow } from "../../../state/formflow"
 import { showToast } from "../../../state/toast"
 import { ConfirmDialog } from "../../components/confirm-dialog"
 import { AppPressable } from "../../components/app-pressable"
@@ -48,7 +47,6 @@ export function ConversationsScreen({ navigation }: Props) {
   const snap = useSnapshot(runtime)
   const sessionsSnap = useSnapshot(chatSessions)
   const toolSnap = useSnapshot(toolflow)
-  const formSnap = useSnapshot(formflow)
   const [briefs, setBriefs] = useState<ConversationBrief[]>([])
   const [uiStates, setUiStates] = useState<Record<string, ConversationUiState>>({})
   const [refreshing, setRefreshing] = useState(false)
@@ -150,7 +148,7 @@ export function ConversationsScreen({ navigation }: Props) {
     const cid = brief.conversation.id
     const entry = pid ? sessionsSnap[sessionKey(pid, cid)] : undefined
 
-    const needsAction = !!pid && (toolSnap.pending.some((p) => p.projectId === pid && p.convId === cid) || formSnap.pending.some((p) => p.projectId === pid && p.convId === cid))
+    const needsAction = !!pid && toolSnap.pending.some((p) => p.projectId === pid && p.convId === cid)
     if (needsAction) return { icon: "bell-ring-outline", label: "Needs attention", tone: "action" }
 
     let lastAssistantId: string | null = brief.lastAssistantId
@@ -278,9 +276,7 @@ export function ConversationsScreen({ navigation }: Props) {
         visible={deletingId !== null}
         title="Delete conversation"
         body={
-          deletingId &&
-          (toolSnap.pending.some((p) => p.projectId === snap.currentProjectId && p.convId === deletingId) ||
-            formSnap.pending.some((p) => p.projectId === snap.currentProjectId && p.convId === deletingId))
+          deletingId && toolSnap.pending.some((p) => p.projectId === snap.currentProjectId && p.convId === deletingId)
             ? "This conversation is waiting for your confirmation. Deleting will abort its turn and can't be undone. Delete?"
             : deletingId && sessionsSnap[sessionKey(snap.currentProjectId, deletingId)]?.streaming
             ? "This conversation is still generating. Deleting will abort its turn and can't be undone. Delete?"

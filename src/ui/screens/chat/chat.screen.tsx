@@ -10,8 +10,7 @@
  * it - the Appbar/modelBar/input bar shell does not rebuild per flush. renderItem lives in message-list.tsx
  * with a permanently stable identity; per-turn flags reach cells via context.
  * FlashList inverted + the double mirroring workaround live in message-list.tsx.
- * System Prompt quick switch (rule 35): the input-bar button opens SystemPromptPicker (pick = sticky binding write,
- * next turn only); Skills (rule 36): keystroke expansion runs in onChangeDraft via expandSkillsOnEdit (the send
+ * Skills (rule 36): keystroke expansion runs in onChangeDraft via expandSkillsOnEdit (the send
  * sweep lives in llm/chat.ts) and the debounced candidate strip is a self-subscribed FC rendered above the input.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -34,7 +33,6 @@ import {
   setConversationModel,
 } from "../../../llm/chat"
 import { openModelPicker } from "../../../state/modelpicker"
-import { formflow } from "../../../state/formflow"
 import { toolflow } from "../../../state/toolflow"
 import { openAnswerViewer } from "../../../state/answer"
 import type { MessageBubbleCallbacks } from "../../components/message-bubble"
@@ -53,11 +51,10 @@ import { showNotice } from "../../../state/notice"
 import { dialogLiftStyle, useKeyboardLift } from "../../use-keyboard-lift"
 import { useModalInputFocus } from "../../use-modal-input-focus"
 import { kApp } from "../../../app/app"
-import { kSystemPromptStore, SYSTEM_PROMPT_ASK_ID } from "../../../core/system-prompts"
+import { kAgentModeStore } from "../../../core/agent-modes"
 import { completeTrailingSlash } from "../../../core/skills"
 import { consumeInitialNotificationTap, onNotificationTap, syncVisibleConversation } from "../../../state/notifications"
 import { openNotificationTarget } from "../../../state/notification-nav"
-import { SystemPromptPicker } from "./system-prompt-picker"
 import { SkillHintStrip } from "./skill-hint-strip"
 import { RunnerChipStrip } from "./runner-chip-strip"
 import type { AppNavigation } from "../../../app/app.ui.navigator"
@@ -82,9 +79,6 @@ export function ChatScreen({ navigation }: NavProps) {
   const [renameText, setRenameText] = useState("")
   const [modelLabel, setModelLabel] = useState<string>("…")
   const [appReady, setAppReady] = useState(false)
-  const [promptPickerVisible, setPromptPickerVisible] = useState(false)
-  // the prompt registry is non-reactive: bump on focus so the modelBar prompt name re-reads after CRUD edits
-  const [promptTick, setPromptTick] = useState(0)
 
   const projectId = snap.currentProjectId
   const convId = snap.currentConversationId
@@ -95,30 +89,16 @@ export function ChatScreen({ navigation }: NavProps) {
   // flushes; MessageList subscribes to messages (throttled) and ChatInputBar to draftStore instead.
   const streaming = !!sessionSnap?.streaming
 
-  // Effective system-prompt binding (rule 35): unbound OR an id pointing at a deleted custom entry both resolve
-  // to the built-in Ask (lazy fallback, nothing rewritten); the picker highlights that id. modelBar shows the
-  // name for anything non-Ask (built-in Code included).
-  const boundPromptId = useMemo(() => {
-    const id = conversation?.systemPromptId
-    if (!id) return SYSTEM_PROMPT_ASK_ID
-    return kSystemPromptStore().get(id) ? id : SYSTEM_PROMPT_ASK_ID
-    // promptTick: the registry is not valtio - bump on re-focus (CRUD renames) recomputes the name too
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversation?.systemPromptId, promptTick])
-  const promptName = kSystemPromptStore().get(boundPromptId)?.name ?? "Ask"
-  const boundPromptName = boundPromptId === SYSTEM_PROMPT_ASK_ID ? "" : promptName
-  // Roundel content for the input-bar quick-switch button (rule 35) = the bound name's first character/letter (uppercased for latin)
-  const promptInitial = Array.from(promptName.trim())[0]?.toUpperCase() ?? "?"
+  // Agent Mode roundel (rule: tool mode): the bound mode's first character/letter (uppercased for latin);
+  // a deleted/unknown binding resolves lazily to Read here too (effectiveId).
+  const modeId = kAgentModeStore().effectiveId(conversation?.agentModeId)
+  const modeInitial = Array.from((kAgentModeStore().get(modeId)?.name ?? "Read").trim())[0]?.toUpperCase() ?? "?"
 
-  // Waiting on a human (this session's pending card / form to fill): input-bar send = preempt, indicator hidden (the card is the status)
+  // Waiting on a human (this session's pending card): input-bar send = preempt, indicator hidden (the card is the status)
   const toolSnap = useSnapshot(toolflow)
-  const formSnap = useSnapshot(formflow)
   const humanWait = useMemo(
-    () =>
-      !!convId &&
-      (formSnap.pending.some((p) => p.projectId === projectId && p.convId === convId) ||
-        toolSnap.pending.some((p) => p.projectId === projectId && p.convId === convId)),
-    [projectId, convId, formSnap.pending, toolSnap.pending]
+    () => !!convId && toolSnap.pending.some((p) => p.projectId === projectId && p.convId === convId),
+    [projectId, convId, toolSnap.pending]
   )
 
   const listRef = useRef<FlashListRef<ChatMessage>>(null)
@@ -218,7 +198,6 @@ export function ChatScreen({ navigation }: NavProps) {
     // After returning from ModelPicker, sync the provider/model label in the bar (including picks made before sending); returning to the chat page keeps the original scroll position — no scrolling
     return navigation.addListener("focus", () => {
       void refreshLabel()
-      setPromptTick((t) => t + 1) // return from the System Prompts CRUD page: re-read the registry name for the hint/picker
       syncVisibleConversation() // the bound conversation is on screen → its notification (if any) is stale
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -293,16 +272,6 @@ export function ChatScreen({ navigation }: NavProps) {
     } catch (err: any) {
       showNotice(String(err?.message ?? err), { title: "Rename failed" })
     }
-  }
-
-  /** Quick switch (rule 35): sticky write of the conversation binding - built-in Ask/Code included (the unbound state is equivalent to Ask), affects only the next turn, never interrupts a running one */
-  const pickSystemPrompt = (id: string) => {
-    setPromptPickerVisible(false)
-    if (!projectId || !convId) return
-    if (boundPromptId === id) return
-    updateConversationMeta(projectId, convId, { systemPromptId: id }).catch((err: any) =>
-      showNotice(String(err?.message ?? err), { title: "Update failed" })
-    )
   }
 
   const moreItems: InputMoreItem[] = [
@@ -489,9 +458,6 @@ export function ChatScreen({ navigation }: NavProps) {
             {modelLabel}
           </Text>
           <IconButton icon="cog-outline" size={14} style={styles.modelCog} onPress={openModelSwitcher} />
-          <Text style={[styles.convHint, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 11) }]} onPress={openConversationSwitcher}>
-            {boundPromptName}
-          </Text>
         </View>
       </AppPressable>
 
@@ -528,11 +494,15 @@ export function ChatScreen({ navigation }: NavProps) {
             Keyboard.dismiss()
             setMoreVisible((v) => !v)
           }}
-          onPickPrompt={() => {
-            try { Keyboard.dismiss() } catch {}
-            setPromptPickerVisible(true)
+          onPickMode={() => {
+            if (!projectId || !convId) return
+            navigation.navigate("AgentModePicker", { bindTo: { projectId, convId }, currentId: modeId })
           }}
-          promptInitial={promptInitial}
+          modeInitial={modeInitial}
+          onExpand={() => {
+            try { Keyboard.dismiss() } catch {}
+            navigation.navigate("DraftEditor")
+          }}
           onSend={onSend}
           onStop={onStop}
         />
@@ -553,17 +523,6 @@ export function ChatScreen({ navigation }: NavProps) {
           </DialogButton>
         </AppDialog.Actions>
       </AppDialog>
-
-      <SystemPromptPicker
-        visible={promptPickerVisible}
-        currentId={boundPromptId}
-        onDismiss={() => setPromptPickerVisible(false)}
-        onPick={pickSystemPrompt}
-        onManage={() => {
-          setPromptPickerVisible(false)
-          navigation.navigate("SystemPrompts")
-        }}
-      />
     </KeyboardAvoidingView>
   )
 }

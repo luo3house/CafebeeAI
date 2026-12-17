@@ -62,10 +62,10 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         <Divider />
         <List.Item
           style={styles.listItem}
-          title="System Prompts"
-          description="Reusable default-first prompt presets for the chat quick switcher"
+          title="System Prompt"
+          description="The global prompt sent with every request"
           left={(p) => <List.Icon {...p} icon="note-text-outline" />}
-          onPress={() => navigation.navigate("SystemPrompts")}
+          onPress={() => navigation.navigate("SystemPrompt")}
         />
         <Divider />
         <List.Item
@@ -86,10 +86,10 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
         <Divider />
         <List.Item
           style={styles.listItem}
-          title="Approval"
-          description="Let AI file writes run without per-step confirmation"
+          title="Agent Mode"
+          description="Per-tool auto-approval presets and custom modes"
           left={(p) => <List.Icon {...p} icon="shield-check-outline" />}
-          onPress={() => navigation.navigate("SettingsApproval")}
+          onPress={() => navigation.navigate("AgentModePicker", { currentId: "" })}
         />
         <Divider />
         <List.Item

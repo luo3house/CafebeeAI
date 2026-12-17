@@ -25,7 +25,6 @@ import { FilePreviewScreen } from "../ui/screens/projects/file-preview.screen"
 import { TextEditorScreen } from "../ui/screens/shared/text-editor.screen"
 import type { TextEditorParams } from "../core/text-editor"
 import { SettingsScreen } from "../ui/screens/settings/settings.screen"
-import { SettingsApprovalScreen } from "../ui/screens/settings/approval.screen"
 import { SettingsBackgroundScreen } from "../ui/screens/settings/background-notifications.screen"
 import { SettingsExperimentalScreen } from "../ui/screens/settings/experimental.screen"
 import { SettingsRunnerScreen } from "../ui/screens/settings/remote-runner.screen"
@@ -35,10 +34,12 @@ import { AboutScreen } from "../ui/screens/settings/about.screen"
 import { ReasoningFullScreen } from "../ui/screens/chat/reasoning-full.screen"
 import { AnswerFullScreen } from "../ui/screens/chat/answer-full.screen"
 import { ToolDetailScreen, type ToolDetailParams } from "../ui/screens/chat/tool-detail.screen"
-import { FormFullScreen } from "../ui/screens/chat/form-full.screen"
 import { ConversationsScreen } from "../ui/screens/chat/conversations.screen"
 import { ModelPickerScreen } from "../ui/screens/chat/model-picker.screen"
-import { SystemPromptsScreen } from "../ui/screens/settings/system-prompts.screen"
+import { SystemPromptScreen } from "../ui/screens/settings/system-prompt.screen"
+import { AgentModePickerScreen } from "../ui/screens/chat/agent-mode-picker.screen"
+import { AgentModeEditScreen } from "../ui/screens/chat/agent-mode-edit.screen"
+import { DraftEditorScreen } from "../ui/screens/chat/draft-editor.screen"
 import { SkillsScreen } from "../ui/screens/settings/skills.screen"
 import { SkillHubScreen } from "../ui/screens/settings/skill-hub.screen"
 import { RunnersScreen } from "../ui/screens/settings/runners.screen"
@@ -72,7 +73,9 @@ export type RootStackParamList = {
   FilePreview: { name: string; path: string }
   TextEditor: TextEditorParams
   SettingsHome: undefined
-  SettingsApproval: undefined
+  AgentModePicker: { bindTo?: { projectId: string; convId: string }; currentId: string }
+  AgentModeEdit: { modeId?: string; templateTools?: Record<string, boolean> }
+  DraftEditor: undefined
   SettingsBackground: undefined
   SettingsExperimental: undefined
   SettingsRunner: undefined
@@ -82,10 +85,9 @@ export type RootStackParamList = {
   ReasoningFull: undefined
   AnswerFull: undefined
   ToolDetail: ToolDetailParams | undefined
-  FormFull: { toolCallId: string }
   Conversations: undefined
   ModelPicker: undefined
-  SystemPrompts: undefined
+  SystemPrompt: undefined
   Skills: undefined
   SkillHub: undefined
   Runners: undefined
@@ -196,7 +198,9 @@ export function RootNavigator() {
         <Stack.Screen name="FilePreview" component={FilePreviewScreen} options={{ title: "File Preview" }} />
         <Stack.Screen name="TextEditor" component={TextEditorScreen} options={{ title: "Edit" }} />
         <Stack.Screen name="SettingsHome" component={SettingsScreen} options={{ title: "Settings" }} />
-        <Stack.Screen name="SettingsApproval" component={SettingsApprovalScreen} options={{ title: "Approval" }} />
+        <Stack.Screen name="AgentModePicker" component={AgentModePickerScreen} options={{ title: "Agent Mode" }} />
+        <Stack.Screen name="AgentModeEdit" component={AgentModeEditScreen} options={{ title: "Edit mode" }} />
+        <Stack.Screen name="DraftEditor" component={DraftEditorScreen} options={{ title: "Edit message" }} />
         <Stack.Screen name="SettingsBackground" component={SettingsBackgroundScreen} options={{ title: "Background & Notifications" }} />
         <Stack.Screen name="SettingsRunner" component={SettingsRunnerScreen} options={{ title: "Remote Runner" }} />
         <Stack.Screen name="SettingsExperimental" component={SettingsExperimentalScreen} options={{ title: "Experimental" }} />
@@ -206,10 +210,9 @@ export function RootNavigator() {
         <Stack.Screen name="ReasoningFull" component={ReasoningFullScreen} options={{ headerShown: false }} />
         <Stack.Screen name="AnswerFull" component={AnswerFullScreen} options={{ headerShown: false }} />
         <Stack.Screen name="ToolDetail" component={ToolDetailScreen} options={{ headerShown: false }} />
-        <Stack.Screen name="FormFull" component={FormFullScreen} options={{ headerShown: false, gestureEnabled: false }} />
         <Stack.Screen name="Conversations" component={ConversationsScreen} options={{ title: "Conversations" }} />
         <Stack.Screen name="ModelPicker" component={ModelPickerScreen} options={{ title: "Select Provider / Model" }} />
-        <Stack.Screen name="SystemPrompts" component={SystemPromptsScreen} options={{ title: "System Prompts" }} />
+        <Stack.Screen name="SystemPrompt" component={SystemPromptScreen} options={{ title: "System Prompt" }} />
         <Stack.Screen name="Skills" component={SkillsScreen} options={{ title: "Skills" }} />
         <Stack.Screen name="SkillHub" component={SkillHubScreen} options={{ title: "Skill Hub" }} />
         <Stack.Screen name="Runners" component={RunnersScreen} options={{ title: "Runner Management" }} />

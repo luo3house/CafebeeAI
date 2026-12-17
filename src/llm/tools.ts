@@ -1,22 +1,22 @@
 /**
- * The fixed ten tools: read_file / list_files / search_files / write_file / edit_file / delete_file / download_file / zip_directory / show_form /
+ * The fixed nine tools: read_file / list_files / search_files / write_file / edit_file / delete_file / download_file / zip_directory /
  * run_javascript, plus the remote runner quartet list_runners / runner_upload / runner_exec / runner_download (rule 40;
  * absent from the list unless the feature is enabled AND an endpoint is configured).
  * Hand-written JSON Schema (replacing the AI SDK's tool()/zodSchema()) + executors;
  * scope locked to the Project directory, the git repository internals (`.git`) are off-limits (all other hidden files/dirs are allowed;
  * app state lives outside the Project in project-meta/, so nothing else needs reserving);
- * write_file / edit_file / delete_file / download_file / zip_directory go through user confirmation (toolflow two-layer approval: app-level auto-pass / per-card confirmation);
- * reads above 64KB are truncated; read/edit/search/show_form gate on CONTENT (a NUL probe on the
+ * Every tool call is gated by the conversation's agent mode (core/agent-modes.ts): switch ON = runs immediately,
+ * switch OFF = pauses on a per-card confirmation (toolflow); reads above 64KB are truncated; read/edit/search gate on CONTENT (a NUL probe on the
  * already-decoded text, see core/file-sniff.ts) rather than an extension whitelist, with pre-read
  * size caps (8 MB read / 512 KB edit) bounding the cost of deciding;
  * download_file fetches only AFTER approval: a plain http/https GET streamed straight to cache staging by react-native-blob-util
  * (no JS memory), redirects followed under the library's own cap, 2xx required, 50MB hard limit, 300s no-data stall watchdog
  * (the watchdog bites only the request - the human wait before it stays unbounded).
- * show_form suspends until the user submits the HTML form (formflow bridge), file sources use Project-relative paths.
+ * File sources use Project-relative paths.
  * run_javascript evaluates model code as an async function body in a hidden one-shot sandboxed WebView (browser DOM env, NOT Node.js;
  * network sealed, no native dialogs) - 32757B code cap, 10s wall clock from slot acquisition, 64KB result cap; execution rides the evalflow
  * FIFO queue (max 3 mounted WebViews) + the hidden host in GlobalHosts, and its confirmation goes through toolflow like the write tools.
- * The execution context ToolExecContext carries (projectId, convId, toolCallId, signal): confirmation/form bridges register by conversation ownership,
+ * The execution context ToolExecContext carries (projectId, convId, toolCallId, signal): confirmation bridges register by conversation ownership,
  * so cancellations/badges never cross-talk between parallel WIP conversations; signal lets network-holding tools (download) end their native task on stop/preempt.
  * Tool names/descriptions/parameter docs and result fields returned to the model are always en-US (model-facing); UI copy such as confirmation cards was zh-CN and is now en-US everywhere.
  */
@@ -36,13 +36,15 @@ import {
   requestEvalConfirmation,
   requestRunnerUploadConfirmation,
   requestRunnerDownloadConfirmation,
+  requestApproval,
   setDownloadProgress,
   clearDownloadProgress,
+  USER_REJECTED_ERROR,
+  type GenericGateTool,
 } from "../state/toolflow"
 import { requestEval } from "../state/evalflow"
-import { requestForm } from "../state/formflow"
 import { EVAL_LIMITS } from "./eval-doc"
-import { FORM_LIMITS, formatBytes, hasFileInputTag, utf8ByteLength } from "./form-doc"
+import { formatBytes, utf8ByteLength } from "../core/format"
 import { kRunnerRegistry } from "../core/runners"
 import { dropRunnerStaging, probeRunnerHealth, stageRunnerDir } from "../core/runner-client"
 import { commitDownload, planDownload } from "../core/runner-extract"
@@ -56,7 +58,6 @@ import {
   runExec,
   runUpload,
 } from "../state/runnerflow"
-import { settings } from "../state/settings"
 
 export const MAX_READ_BYTES = 64 * 1024
 /** Pre-read caps: the content gate runs AFTER decoding, so the ceiling bounds how much a doomed read can cost. */
@@ -103,8 +104,26 @@ export interface ToolExecContext {
   toolCallId: string
   projectId: string
   convId: string
+  /** Effective agent-mode id of this conversation (core/agent-modes.ts) - every approval gate resolves against it */
+  agentModeId: string
   /** Current turn's abort signal (stop/preempt): request-holding tools (download_file) end their native task through it */
   signal?: AbortSignal
+}
+
+/**
+ * Generic approval gate for the tools with no rich frozen-snapshot hub (read_file / list_files / search_files /
+ * list_runners / runner_exec): agent-mode ON passes through, OFF pauses on the generic [Reject][Approve] card.
+ * Reads are non-destructive, so Approve runs the call with its original arguments (nothing is frozen).
+ */
+async function gateGeneric(
+  tool: GenericGateTool,
+  ctx: ToolExecContext
+): Promise<{ ok: true } | { ok: false; rejected: true; error: string }> {
+  const approved = await requestApproval(
+    { tool, toolCallId: ctx.toolCallId, projectId: ctx.projectId, convId: ctx.convId },
+    ctx.agentModeId
+  )
+  return approved ? { ok: true } : { ok: false, rejected: true, error: USER_REJECTED_ERROR }
 }
 
 export interface ToolDef {
@@ -211,7 +230,9 @@ export function buildTools(projectId: string): ToolDef[] {
         },
         required: ["path"],
       },
-      execute: async (args) => {
+      execute: async (args, ctx) => {
+        const gate = await gateGeneric("read_file", ctx)
+        if (!gate.ok) return gate
         const path = asString(args.path)
         if (!path) return { ok: false, error: "Missing required argument: path" }
         const abs = resolveToolPath(projectId, path)
@@ -275,7 +296,9 @@ export function buildTools(projectId: string): ToolDef[] {
           },
         },
       },
-      execute: async (args) => {
+      execute: async (args, ctx) => {
+        const gate = await gateGeneric("list_files", ctx)
+        if (!gate.ok) return gate
         const path = asString(args.path)
         const pattern = asString(args.pattern).trim()
         const target = path ? resolveToolPath(projectId, path) : root
@@ -316,7 +339,9 @@ export function buildTools(projectId: string): ToolDef[] {
         },
         required: ["pattern"],
       },
-      execute: async (args) => {
+      execute: async (args, ctx) => {
+        const gate = await gateGeneric("search_files", ctx)
+        if (!gate.ok) return gate
         const pattern = asString(args.pattern)
         if (!pattern) return { ok: false, error: "Missing required argument: pattern" }
         let regex: RegExp
@@ -396,7 +421,7 @@ export function buildTools(projectId: string): ToolDef[] {
     {
       name: "write_file",
       description:
-        "Create or overwrite a text file inside the Project workspace. Prefer edit_file for partial edits of existing files. The user is asked to confirm before the write is applied (skipped when auto-approval is enabled).",
+        "Create or overwrite a text file inside the Project workspace. Prefer edit_file for partial edits of existing files. An existing file at the path is overwritten.",
       parameters: {
         type: "object",
         properties: {
@@ -411,17 +436,20 @@ export function buildTools(projectId: string): ToolDef[] {
         if (!path) return { ok: false, error: "Missing required argument: path" }
         const abs = resolveToolPath(projectId, path)
         const overwrite = await exists(abs)
-        const approved = await requestWriteConfirmation({
-          tool: "write_file",
-          toolCallId: ctx.toolCallId,
-          projectId,
-          convId: ctx.convId,
-          path,
-          content,
-          overwrite,
-        })
+        const approved = await requestWriteConfirmation(
+          {
+            tool: "write_file",
+            toolCallId: ctx.toolCallId,
+            projectId,
+            convId: ctx.convId,
+            path,
+            content,
+            overwrite,
+          },
+          ctx.agentModeId
+        )
         if (!approved) {
-          return { ok: false, rejected: true, error: "The user rejected this write request" }
+          return { ok: false, rejected: true, error: USER_REJECTED_ERROR }
         }
         try {
           await writeText(abs, content)
@@ -435,7 +463,7 @@ export function buildTools(projectId: string): ToolDef[] {
     {
       name: "edit_file",
       description:
-        "Edit an existing text file by exact string replacement (old_string -> new_string). old_string must match the file content exactly; if it appears multiple times, either provide more surrounding context to make it unique or set replace_all. Prefer this over write_file for partial edits. Files over 512 KB are refused (use read_file + write_file instead). The user is asked to confirm before the edit is applied (skipped when auto-approval is enabled).",
+        "Edit an existing text file by exact string replacement (old_string -> new_string). old_string must match the file content exactly; if it appears multiple times, either provide more surrounding context to make it unique or set replace_all. Prefer this over write_file for partial edits. Files over 512 KB are refused (use read_file + write_file instead).",
       parameters: {
         type: "object",
         properties: {
@@ -472,18 +500,21 @@ export function buildTools(projectId: string): ToolDef[] {
             error: `Multiple matches (${count}) found for old_string in: ${path}. Provide more surrounding context to make it unique, or set replace_all.`,
           }
         }
-        const approved = await requestWriteConfirmation({
-          tool: "edit_file",
-          toolCallId: ctx.toolCallId,
-          projectId,
-          convId: ctx.convId,
-          path,
-          content: newString,
-          oldContent: oldString,
-          overwrite: true,
-        })
+        const approved = await requestWriteConfirmation(
+          {
+            tool: "edit_file",
+            toolCallId: ctx.toolCallId,
+            projectId,
+            convId: ctx.convId,
+            path,
+            content: newString,
+            oldContent: oldString,
+            overwrite: true,
+          },
+          ctx.agentModeId
+        )
         if (!approved) {
-          return { ok: false, rejected: true, error: "The user rejected this write request" }
+          return { ok: false, rejected: true, error: USER_REJECTED_ERROR }
         }
         let next: string
         if (replaceAll) {
@@ -504,7 +535,7 @@ export function buildTools(projectId: string): ToolDef[] {
     {
       name: "delete_file",
       description:
-        "Delete a file or directory inside the Project workspace. Directories require recursive=true (it deletes the directory and everything inside it). The user is asked to confirm before the deletion is applied (skipped when auto-approval is enabled).",
+        "Delete a file or directory inside the Project workspace. Directories require recursive=true (it deletes the directory and everything inside it). This cannot be undone.",
       parameters: {
         type: "object",
         properties: {
@@ -527,15 +558,18 @@ export function buildTools(projectId: string): ToolDef[] {
         if (dir && args.recursive !== true) {
           return { ok: false, error: `Path is a directory: ${path}. Pass recursive=true to delete it.` }
         }
-        const approved = await requestDeleteConfirmation({
-          tool: "delete_file",
-          toolCallId: ctx.toolCallId,
-          projectId,
-          convId: ctx.convId,
-          path,
-          isDirectory: dir,
-        })
-        if (!approved) return { ok: false, rejected: true, error: "The user rejected this delete request" }
+        const approved = await requestDeleteConfirmation(
+          {
+            tool: "delete_file",
+            toolCallId: ctx.toolCallId,
+            projectId,
+            convId: ctx.convId,
+            path,
+            isDirectory: dir,
+          },
+          ctx.agentModeId
+        )
+        if (!approved) return { ok: false, rejected: true, error: USER_REJECTED_ERROR }
         try {
           if (dir) await unlinkRecursive(abs)
           else await unlink(abs)
@@ -549,7 +583,7 @@ export function buildTools(projectId: string): ToolDef[] {
     {
       name: "download_file",
       description:
-        "Download a file from an HTTP(S) URL into the Project workspace (e.g. a CDN CSS/JS library needed by a generated web page). The request is a plain GET and is sent ONLY after the user approves this tool call (skipped when auto-approval is enabled); an existing file at the path is overwritten after approval. Limits: 2xx response required, redirects followed under the library cap, at most 50MB, 300s no-data timeout.",
+        "Download a file from an HTTP(S) URL into the Project workspace (e.g. a CDN CSS/JS library needed by a generated web page). The request is a plain GET; an existing file at the path is overwritten. Limits: 2xx response required, redirects followed under the library cap, at most 50MB, 300s no-data timeout.",
       parameters: {
         type: "object",
         properties: {
@@ -572,16 +606,19 @@ export function buildTools(projectId: string): ToolDef[] {
         }
         if (await isDirectory(abs)) return { ok: false, error: `Path is a directory, not a file: ${path}` }
         const overwrite = await exists(abs)
-        const approved = await requestDownloadConfirmation({
-          tool: "download_file",
-          toolCallId: ctx.toolCallId,
-          projectId,
-          convId: ctx.convId,
-          path,
-          url,
-          overwrite,
-        })
-        if (!approved) return { ok: false, rejected: true, error: "The user rejected this download request" }
+        const approved = await requestDownloadConfirmation(
+          {
+            tool: "download_file",
+            toolCallId: ctx.toolCallId,
+            projectId,
+            convId: ctx.convId,
+            path,
+            url,
+            overwrite,
+          },
+          ctx.agentModeId
+        )
+        if (!approved) return { ok: false, rejected: true, error: USER_REJECTED_ERROR }
         if (ctx.signal?.aborted) return { ok: false, error: DOWNLOAD_CANCELLED_ERROR }
 
         // The fetch starts only after human approval. The body streams straight into the staging file (native, type 'path' -
@@ -658,9 +695,8 @@ export function buildTools(projectId: string): ToolDef[] {
         "directory includes its contents recursively); every item must be inside `base`, and passing `base` itself " +
         "is allowed (its contents, no wrapper). Omitting `paths` packs everything under `base`. Entry names are the " +
         "paths relative to `base`, so overlapping items never collide. `output` is the .zip file to write (default: " +
-        "`<base name>.zip` next to the base directory). The user is asked to confirm before the archive is created " +
-        "(skipped when auto-approval is enabled); an existing file at the output path is overwritten only after " +
-        "approval. Limits: 128 MB / 10000 files. Empty directories are not stored and `.git` is excluded.",
+        "`<base name>.zip` next to the base directory). An existing file at the output path is overwritten. " +
+        "Limits: 128 MB / 10000 files. Empty directories are not stored and `.git` is excluded.",
       parameters: {
         type: "object",
         properties: {
@@ -714,19 +750,22 @@ export function buildTools(projectId: string): ToolDef[] {
         if (plan.files.length === 0) return { ok: false, error: `Nothing to zip at ${baseRaw}` }
 
         const overwrite = await exists(outAbs)
-        const approved = await requestZipConfirmation({
-          tool: "zip_directory",
-          toolCallId: ctx.toolCallId,
-          projectId,
-          convId: ctx.convId,
-          base: baseNorm || ".",
-          paths,
-          output: outRel,
-          overwrite,
-          fileCount: plan.files.length,
-          totalBytes: plan.totalBytes,
-        })
-        if (!approved) return { ok: false, rejected: true, error: "The user rejected this write request" }
+        const approved = await requestZipConfirmation(
+          {
+            tool: "zip_directory",
+            toolCallId: ctx.toolCallId,
+            projectId,
+            convId: ctx.convId,
+            base: baseNorm || ".",
+            paths,
+            output: outRel,
+            overwrite,
+            fileCount: plan.files.length,
+            totalBytes: plan.totalBytes,
+          },
+          ctx.agentModeId
+        )
+        if (!approved) return { ok: false, rejected: true, error: USER_REJECTED_ERROR }
 
         // Approve runs the walk + pack + write against the frozen base/paths/output (rule 4: the request-time counts may drift, the note says so)
         const packed = await packSelectionToZip({ root, base: baseRaw, paths, excludeAbs, verb: "zip" })
@@ -742,78 +781,6 @@ export function buildTools(projectId: string): ToolDef[] {
     },
 
     {
-      name: "show_form",
-      description:
-        "Show an interactive HTML form to the user and wait for their submission. " +
-        "Provide exactly one of: 'html' (inline HTML source, under 128KB) or 'html_path' (Project-relative .html file, at most 2MB; write larger documents into the Project with write_file first, then reference the path). " +
-        "Form conventions: give every control a unique 'name'; wrap controls in a <form action=\"app:///submit\"> with a native submit button (do NOT call form.submit()/requestSubmit() programmatically: only a real user tap on a submit button is accepted). " +
-        "Do NOT reference external or CDN resources (scripts, styles, images): network access is blocked and all code/markup must be inline in the document. " +
-        "<input type=\"file\"> is supported so the user can pick local documents (including binary): read and process them with in-page JavaScript (FileReader etc.), write the derived results into named form fields, and submit only those results. Raw file content is never sent to you; file inputs arrive as metadata only ({name,size,type}). " +
-        "The user may reject the form or move on without submitting; handle the error result gracefully.",
-      parameters: {
-        type: "object",
-        properties: {
-          html: {
-            type: "string",
-            description: "Inline HTML source (under 128KB). Provide either html or html_path, not both.",
-          },
-          html_path: {
-            type: "string",
-            description: "Project-relative path to an .html file (at most 2MB). Provide either html or html_path, not both.",
-          },
-          title: {
-            type: "string",
-            description: "Short label shown in the form screen header and on the chat card (optional).",
-          },
-        },
-      },
-      execute: async (args, ctx) => {
-        const inline = asString(args.html)
-        const relPath = asString(args.html_path)
-        const hasInline = inline.length > 0
-        const hasPath = relPath.length > 0
-        if (hasInline === hasPath) {
-          return { ok: false, error: "Provide exactly one of: html, html_path" }
-        }
-        let html = ""
-        let sizeBytes = 0
-        if (hasInline) {
-          sizeBytes = utf8ByteLength(inline)
-          if (sizeBytes > FORM_LIMITS.maxInlineHtmlBytes) {
-            return {
-              ok: false,
-              error: `html_too_large: Inline html exceeds ${formatBytes(FORM_LIMITS.maxInlineHtmlBytes)}; write it into the Project with write_file and pass html_path instead`,
-            }
-          }
-          html = inline
-        } else {
-          const abs = resolveToolPath(projectId, relPath)
-          if (!(await exists(abs))) return { ok: false, error: `File not found: ${relPath}` }
-          if (await isDirectory(abs)) return { ok: false, error: `Path is a directory, not a file: ${relPath}` }
-          html = await readText(abs)
-          const kind = detectContentKind(html)
-          if (kind !== "text") return { ok: false, error: contentRejectionMessage(kind, relPath, "read") }
-          sizeBytes = utf8ByteLength(html)
-          if (sizeBytes > FORM_LIMITS.maxHtmlFileBytes) {
-            return {
-              ok: false,
-              error: `html_too_large: ${relPath} exceeds ${formatBytes(FORM_LIMITS.maxHtmlFileBytes)}`,
-            }
-          }
-        }
-        return requestForm({
-          toolCallId: ctx.toolCallId,
-          projectId,
-          convId: ctx.convId,
-          title: asString(args.title).trim() || "Form",
-          html,
-          hasFileInput: hasFileInputTag(html),
-          sizeBytes,
-        })
-      },
-    },
-
-    {
       name: "run_javascript",
       description:
         "Evaluate JavaScript code in a sandboxed browser DOM environment and return the result. " +
@@ -822,8 +789,7 @@ export function buildTools(projectId: string): ToolDef[] {
         "The code runs as an async function body: use `return` to produce the result (top-level `await` is allowed); " +
         "the returned value is serialized to JSON (functions/DOM nodes become descriptive placeholders). " +
         "Hard limits: 32757 bytes of code (UTF-8), 10 second timeout, 64KB result cap (truncated). " +
-        "Each call runs in a fresh, isolated environment - state does not persist between calls. " +
-        "The user is asked to confirm before execution.",
+        "Each call runs in a fresh, isolated environment - state does not persist between calls.",
       parameters: {
         type: "object",
         properties: {
@@ -846,14 +812,17 @@ export function buildTools(projectId: string): ToolDef[] {
           }
         }
         // Approval runs the frozen code snapshot (rule 4): nothing is re-read or re-derived after Approve.
-        const approved = await requestEvalConfirmation({
-          tool: "run_javascript",
-          toolCallId: ctx.toolCallId,
-          projectId,
-          convId: ctx.convId,
-          code,
-        })
-        if (!approved) return { ok: false, rejected: true, error: "The user rejected this execution request" }
+        const approved = await requestEvalConfirmation(
+          {
+            tool: "run_javascript",
+            toolCallId: ctx.toolCallId,
+            projectId,
+            convId: ctx.convId,
+            code,
+          },
+          ctx.agentModeId
+        )
+        if (!approved) return { ok: false, rejected: true, error: USER_REJECTED_ERROR }
         return requestEval(ctx.toolCallId, code, ctx.signal)
       },
     },
@@ -871,9 +840,8 @@ export function buildTools(projectId: string): ToolDef[] {
         "result is a single explicit no-active-runner error (no name list) - an empty list never means \"nothing configured\".",
       parameters: { type: "object", properties: {} },
       execute: async (_args, ctx) => {
-        if (!settings.runnerEnabled) {
-          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner\" in Settings first." }
-        }
+        const gate = await gateGeneric("list_runners", ctx)
+        if (!gate.ok) return gate
         const items = kRunnerRegistry().list()
         if (!items.length) {
           return { ok: false, error: "No runner is configured. Add one in Settings > Remote Runner > Runner Management." }
@@ -918,7 +886,6 @@ export function buildTools(projectId: string): ToolDef[] {
         "Re-uploading the same `runner_path` overwrites those files but never deletes files you did not " +
         "list - use runner_exec with `rm` for that. " +
         "The workspace starts EMPTY: nothing is pre-installed, so upload the sources and run whatever setup you need. " +
-        "The user approves each upload before anything leaves the device (auto-approve covers it). " +
         "Limits: 20 MB / 2000 files; exceeding a cap is an error naming the actual numbers. " +
         "The workspace is a scratch disk, NOT a mirror of the Project: nothing is uploaded implicitly.",
       parameters: {
@@ -940,9 +907,6 @@ export function buildTools(projectId: string): ToolDef[] {
         required: ["base", "runner_id"],
       },
       execute: async (args, ctx) => {
-        if (!settings.runnerEnabled) {
-          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner\" in Settings first." }
-        }
         const baseRaw = asString(args.base).trim()
         if (!baseRaw) return { ok: false, error: "Missing required argument: base" }
         const paths = asStringArray(args.paths)
@@ -958,19 +922,22 @@ export function buildTools(projectId: string): ToolDef[] {
         if (!packed.ok || !packed.zipPath) return { ok: false, error: packed.error ?? "Could not prepare the upload" }
         const stagingDir = packed.zipPath.slice(0, packed.zipPath.lastIndexOf("/"))
 
-        const approved = await requestRunnerUploadConfirmation({
-          tool: "runner_upload",
-          toolCallId: ctx.toolCallId,
-          projectId,
-          convId: ctx.convId,
-          runnerName: runner.name,
-          runnerPath,
-          files: packed.files,
-          totalBytes: packed.totalBytes,
-        })
+        const approved = await requestRunnerUploadConfirmation(
+          {
+            tool: "runner_upload",
+            toolCallId: ctx.toolCallId,
+            projectId,
+            convId: ctx.convId,
+            runnerName: runner.name,
+            runnerPath,
+            files: packed.files,
+            totalBytes: packed.totalBytes,
+          },
+          ctx.agentModeId
+        )
         if (!approved) {
           await dropRunnerStaging(stagingDir)
-          return { ok: false, rejected: true, error: "The user rejected this upload request" }
+          return { ok: false, rejected: true, error: USER_REJECTED_ERROR }
         }
         if (ctx.signal?.aborted) {
           await dropRunnerStaging(stagingDir)
@@ -1031,9 +998,8 @@ export function buildTools(projectId: string): ToolDef[] {
         required: ["cmd", "runner_id"],
       },
       execute: async (args, ctx) => {
-        if (!settings.runnerEnabled) {
-          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner\" in Settings first." }
-        }
+        const gate = await gateGeneric("runner_exec", ctx)
+        if (!gate.ok) return gate
         const cmd = asString(args.cmd)
         if (!cmd.trim()) return { ok: false, error: "Missing required argument: cmd" }
         const timeoutSec = asInt(args.timeout_s)
@@ -1044,7 +1010,7 @@ export function buildTools(projectId: string): ToolDef[] {
         if (!resolved.ok || !resolved.runner) return { ok: false, error: resolved.error }
         const runner = resolved.runner
 
-        // No approval: exec cannot touch the Project. It CAN disturb the host - the tool description says so.
+        // Agent-mode gate ran above (runner_exec is Runner-class); it CAN disturb the host - the tool description says so.
         const result = await runExec(projectId, ctx.convId, runner, cmd, timeoutMs, () => {}, ctx.signal)
         // Display-only binding for the runner strip (rule 42): on the part only, never in `result`.
         const ref = liveBinding(projectId, ctx.convId)
@@ -1074,8 +1040,7 @@ export function buildTools(projectId: string): ToolDef[] {
       description:
         "Copy files from the runner workspace back into the Project. `runner_path` is a file or directory in the " +
         "workspace (e.g. `dist`); `project_dir` is the Project directory that receives it (omit for the Project " +
-        "root), preserving sub-structure. The user approves the file list before anything lands in the Project " +
-        "(auto-approve covers it). Limits: 50 MB / 200 files; all files land or none do. " +
+        "root), preserving sub-structure. Limits: 50 MB / 200 files; all files land or none do. " +
         "Use runner_exec to inspect what exists before downloading.",
       parameters: {
         type: "object",
@@ -1087,9 +1052,6 @@ export function buildTools(projectId: string): ToolDef[] {
         required: ["runner_path", "runner_id"],
       },
       execute: async (args, ctx) => {
-        if (!settings.runnerEnabled) {
-          return { ok: false, error: "The remote runner is disabled. Enable \"Remote runner\" in Settings first." }
-        }
         const runnerPath = asString(args.runner_path).trim()
         if (!runnerPath) return { ok: false, error: "Missing required argument: runner_path" }
         const projectDir = asString(args.project_dir).trim()
@@ -1119,27 +1081,30 @@ export function buildTools(projectId: string): ToolDef[] {
           return { ok: false, error: plan.error ?? "The downloaded archive could not be unpacked" }
         }
 
-        const approved = await requestRunnerDownloadConfirmation({
-          tool: "runner_download",
-          toolCallId: ctx.toolCallId,
-          projectId,
-          convId: ctx.convId,
-          runnerName: runner.name,
-          runnerPath,
-          stagingDir,
-          files: plan.writes.map((w) => ({
-            runnerPath: w.entryPath,
-            projectPath: w.projectPath,
-            bytes: w.bytes,
-            overwrite: w.overwrite,
-          })),
-        })
+        const approved = await requestRunnerDownloadConfirmation(
+          {
+            tool: "runner_download",
+            toolCallId: ctx.toolCallId,
+            projectId,
+            convId: ctx.convId,
+            runnerName: runner.name,
+            runnerPath,
+            stagingDir,
+            files: plan.writes.map((w) => ({
+              runnerPath: w.entryPath,
+              projectPath: w.projectPath,
+              bytes: w.bytes,
+              overwrite: w.overwrite,
+            })),
+          },
+          ctx.agentModeId
+        )
         if (!approved) {
           await dropRunnerStaging(stagingDir)
           return {
             ok: false,
             rejected: true,
-            error: "The user rejected this write request",
+            error: USER_REJECTED_ERROR,
             ...(ref ? { runnerRef: ref } : {}),
           }
         }
@@ -1166,13 +1131,9 @@ export function buildTools(projectId: string): ToolDef[] {
       },
     },
   ]
-
-  // Rule 40: the runner is off by default, AND offering a capability that cannot run is worse than
-  // not offering it - so the four runner tools stay out of the model's list until the switch is on and an endpoint
-  // exists. Their descriptions are compile-time constants now (no injected runner/tag summary), so there is nothing
-  // here that can drift away from the registry.
-  const runnerReady = settings.runnerEnabled && kRunnerRegistry().isUsable()
-  if (runnerReady) return tools
-  const runnerToolNames = new Set(["list_runners", "runner_upload", "runner_exec", "runner_download"])
-  return tools.filter((t) => !runnerToolNames.has(t.name))
+  // Rule 40 (runnerEnabled removed 2026-11-28): the four runner tools are ALWAYS in the model's list -
+  // even with zero configured runners (the user decided "tool 永远存在即使 list 空"); permission-wise they are
+  // Runner-class in the agent mode, and `list_runners` answers its own "no active runner" line when nothing is
+  // reachable. Their descriptions are compile-time constants (no injected runner/tag summary).
+  return tools
 }
