@@ -70,7 +70,7 @@ const ICON_BUTTON_MIN_BOX = 44
  * two-button column (2x = 88) so a slightly wider field still earns the affordance; a larger measured box only
  * pushes the crossover later, never earlier.
  */
-const EXPAND_HEIGHT_FACTOR = 1.86
+const EXPAND_HEIGHT_FACTOR = 1.65
 
 /**
  * Resolve how many visual lines the field's content occupies from an onContentSizeChange height.
