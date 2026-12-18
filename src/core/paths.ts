@@ -55,6 +55,21 @@ export function sanitizeFilename(name: string): string {
 export const RESERVED_SEGMENTS = new Set([".git"])
 
 /**
+ * Project-relative path normalized for consumers that MAY address the project root: the empty string is a
+ * legal result and means the root itself (`""` / `.` / `./`), `..` is clamped by `normalizeRelativePath`
+ * (a path can never climb above the root), and any RESERVED_SEGMENTS segment yields null (refused).
+ *
+ * The ROOT-TOLERANT sibling of the file tools' `resolveToolPath`, which must keep rejecting the root: a
+ * root-tolerant path there would let `write_file` write the root or `delete_file` unlink it recursively.
+ * Root tolerance is only safe for a tool that checks existence / directory-ness right afterwards.
+ */
+export function normalizeProjectPath(relPath: string): string | null {
+  const normalized = normalizeRelativePath(relPath)
+  if (normalized.split("/").some((seg) => RESERVED_SEGMENTS.has(seg))) return null
+  return normalized
+}
+
+/**
  * Extensions that merely HINT "this is text". **This is not a gate** - whether a file may be fed to
  * the model is decided by its content (`core/file-sniff.ts`), because a whitelist can never be
  * complete (it used to reject `Makefile`, extension-less scripts and `.svg`, while happily passing

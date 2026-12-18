@@ -36,7 +36,7 @@ export const USER_REJECTED_ERROR = "This call was rejected"
 export type WriteToolName = "write_file" | "edit_file" | "download_file" | "delete_file"
 
 /** Tools whose only gate is the generic [Reject][Approve] card (no rich frozen-snapshot hub) */
-export type GenericGateTool = "read_file" | "list_files" | "search_files" | "list_runners" | "runner_exec"
+export type GenericGateTool = "read_file" | "list_files" | "search_files" | "git_diff" | "list_runners" | "runner_exec"
 
 interface PendingBase {
   id: string

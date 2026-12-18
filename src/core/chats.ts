@@ -21,6 +21,7 @@ export type ToolCallKind =
   | "write_file"
   | "list_files"
   | "search_files"
+  | "git_diff"
   | "edit_file"
   | "delete_file"
   | "download_file"

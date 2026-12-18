@@ -67,6 +67,7 @@ export const NAME_LABEL: Record<string, string> = {
   write_file: "Write file",
   list_files: "List files",
   search_files: "Search files",
+  git_diff: "Git diff",
   edit_file: "Edit file",
   delete_file: "Delete file",
   download_file: "Download file",
@@ -237,7 +238,7 @@ function GenericGateToolCard({
   const theme = useTheme()
   const navigation = useNavigation<any>()
   const flowSnap = useSnapshot(toolflow)
-  const GENERIC_GATE_NAMES: readonly string[] = ["read_file", "list_files", "search_files", "list_runners", "runner_exec"]
+  const GENERIC_GATE_NAMES: readonly string[] = ["read_file", "list_files", "search_files", "git_diff", "list_runners", "runner_exec"]
   const pending = flowSnap.pending.find(
     (p) => p.toolCallId === part.id && (GENERIC_GATE_NAMES as readonly string[]).includes(p.tool as string)
   )

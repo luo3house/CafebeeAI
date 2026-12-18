@@ -101,6 +101,41 @@ const TOOL_CARD_DEMOS: ToolCardDemo[] = [
     },
   },
   {
+    key: "git-diff-ok",
+    title: "Git diff done",
+    part: {
+      type: "tool_call", id: "dbg_gitdiff_ok", name: "git_diff", status: "ok",
+      args: { path: "." },
+      result: "4 changed: src/app.ts M, README.md M (staged), notes.txt U, docs/ U",
+    },
+  },
+  {
+    key: "git-diff-clean",
+    title: "Git diff none",
+    part: {
+      type: "tool_call", id: "dbg_gitdiff_clean", name: "git_diff", status: "ok",
+      args: { path: "." },
+      result: "Working tree clean on main (nothing to commit)",
+    },
+  },
+  {
+    key: "git-diff-norepo",
+    title: "Git diff no repo",
+    part: {
+      type: "tool_call", id: "dbg_gitdiff_norepo", name: "git_diff", status: "error",
+      args: { path: "." }, error: "This project is not a git repository.",
+    },
+  },
+  {
+    key: "git-diff-truncated",
+    title: "Git diff truncated",
+    part: {
+      type: "tool_call", id: "dbg_gitdiff_trunc", name: "git_diff", status: "ok",
+      args: { path: "node_modules" },
+      result: "500 of 1284 entries listed (truncated): node_modules/a/index.js U, node_modules/b/lib.js U, ...",
+    },
+  },
+  {
     key: "write-pending",
     title: "Write file pending",
     part: {

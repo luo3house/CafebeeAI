@@ -25,7 +25,7 @@
  */
 import { zipSync } from "fflate"
 import { exists, isDirectory, joinPath, listDir, readU8, statOf } from "./fs"
-import { RESERVED_SEGMENTS, normalizeRelativePath } from "./paths"
+import { RESERVED_SEGMENTS, normalizeProjectPath } from "./paths"
 
 export interface ZipPackLimits {
   maxBytes: number
@@ -85,15 +85,14 @@ function formatSize(n: number): string {
  * (the result can never climb above `root`) and `.git` segments are refused (null).
  */
 export function resolveZipRelPath(root: string, relPath: string): string | null {
-  const normalized = normalizeRelativePath(relPath)
-  if (normalized.split("/").some((seg) => RESERVED_SEGMENTS.has(seg))) return null
+  const normalized = normalizeProjectPath(relPath)
+  if (normalized === null) return null
   return normalized ? joinPath(root, normalized) : root
 }
 
-/** Normalized project-relative path, or null when a RESERVED segment appears (mirrors resolveZipRelPath). */
+/** Normalized project-relative path, or null when a RESERVED segment appears (delegates to core/paths). */
 function normalizeItem(raw: string): string | null {
-  const normalized = normalizeRelativePath(raw)
-  return normalized.split("/").some((seg) => RESERVED_SEGMENTS.has(seg)) ? null : normalized
+  return normalizeProjectPath(raw)
 }
 
 /**

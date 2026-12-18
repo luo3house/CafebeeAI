@@ -13,8 +13,8 @@
  * (`true` -> approve, `false` -> ask) so an old `tool-modes.json` keeps its modes with permissions
  * falling back to `ask`, and any unknown value reads as `ask`.
  *
- * Tool taxonomy (the only three classes; 13 tools after show_form was removed):
- *   READ   = read_file / list_files / search_files
+ * Tool taxonomy (the only three classes; 14 tools after show_form was removed):
+ *   READ   = read_file / list_files / search_files / git_diff
  *   WRITE  = write_file / edit_file / delete_file / download_file / zip_directory / run_javascript
  *   RUNNER = list_runners / runner_upload / runner_exec / runner_download
  * (list_runners is RUNNER-class on purpose: probing hosts is an outbound request, so it stays conservative.)
@@ -23,7 +23,7 @@
  * incrementing tail) in fixed list order. A built-in is a FIXED POLICY with no editable map: the whole
  * allow-list is baked in, anything it does not cover is `deny` (changed 2026-11-28 - a built-in that asks the
  * human is just a slower way to say "not decided"). The ONE exception is Untrusted, which asks about every
- * single call (`ask` 13): "I do not trust this conversation, make the human approve each step" is a policy,
+ * single call (`ask` 14): "I do not trust this conversation, make the human approve each step" is a policy,
  * not a hole. Editing a built-in is impossible (view-only, 2026-11-29) - `View permissions` opens the editor
  * locked, and Duplicate is the path to a changeable copy.
  *   Untrusted (0001): everything ASKS                    (every call pauses on the approval card)
@@ -31,7 +31,7 @@
  *   Edit      (0003): READ + WRITE approve, RUNNER deny
  *   All       (0004): everything approves
  *   Disabled  (0005): everything denies                     (a mode where no tool may run)
- * Custom modes carry a full 13-key `tools` map; a missing key (or a tool the app does not know - e.g. a tool
+ * Custom modes carry a full 14-key `tools` map; a missing key (or a tool the app does not know - e.g. a tool
  * added by a later version while the mode was saved by an earlier one) reads as `ask`.
  * Deleting a bound mode falls back to Read at read time (lazy, nothing rewritten).
  *
@@ -49,7 +49,7 @@ import { uuid32 } from "./uuid"
 // Tool taxonomy
 // ---------------------------------------------------------------------------
 
-export const READ_TOOLS = ["read_file", "list_files", "search_files"] as const
+export const READ_TOOLS = ["read_file", "list_files", "search_files", "git_diff"] as const
 export const WRITE_TOOLS = ["write_file", "edit_file", "delete_file", "download_file", "zip_directory", "run_javascript"] as const
 export const RUNNER_TOOLS = ["list_runners", "runner_upload", "runner_exec", "runner_download"] as const
 /** Fixed display order for the mode editor list: READ -> WRITE -> RUNNER */
@@ -68,6 +68,7 @@ export const TOOL_SUMMARIES: Record<string, string> = {
   read_file: "Read the text content of a file inside the Project workspace",
   list_files: "List files and subdirectories under a Project directory",
   search_files: "Search file contents in the Project workspace",
+  git_diff: "Report the Project's uncommitted git changes without touching the repository",
   write_file: "Create or overwrite a text file in the Project workspace",
   edit_file: "Edit an existing file by exact string replacement",
   delete_file: "Delete a file or directory in the Project workspace",
@@ -104,7 +105,7 @@ export function toPermission(value: unknown): AgentModePermission {
 /** Per-tool permission map. Missing / unknown keys read as `ask` at match time. */
 export type AgentModeTools = Record<string, AgentModePermission>
 
-/** Normalize any input map to a full 13-key map: missing/unknown = ask, unknown tool keys ignored. */
+/** Normalize any input map to a full 14-key map: missing/unknown = ask, unknown tool keys ignored. */
 export function normalizeTools(input: Record<string, unknown> | undefined | null): AgentModeTools {
   const out: AgentModeTools = {}
   for (const name of ALL_TOOLS) out[name] = toPermission(input?.[name])
@@ -124,7 +125,7 @@ export const BUILTIN_DISABLED_ID = "00000000-0000-0000-0000-000000000005"
 export interface AgentMode {
   id: string
   name: string
-  /** Read-only for built-ins; custom rows persist a full 13-key map */
+  /** Read-only for built-ins; custom rows persist a full 14-key map */
   tools: AgentModeTools
   builtin: boolean
 }
@@ -141,7 +142,7 @@ function toolsMap(approve: readonly string[]): AgentModeTools {
 }
 
 /**
- * Full map where EVERY tool asks (`ask` 13) - the Untrusted built-in: nothing runs unattended, nothing is
+ * Full map where EVERY tool asks (`ask` 14) - the Untrusted built-in: nothing runs unattended, nothing is
  * refused outright either, so the human decides call by call.
  */
 function askAllMap(): AgentModeTools {

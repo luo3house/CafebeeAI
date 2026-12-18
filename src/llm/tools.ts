@@ -1,7 +1,7 @@
 /**
- * The fixed nine tools: read_file / list_files / search_files / write_file / edit_file / delete_file / download_file / zip_directory /
- * run_javascript, plus the remote runner quartet list_runners / runner_upload / runner_exec / runner_download (rule 40;
- * absent from the list unless the feature is enabled AND an endpoint is configured).
+ * The tool list: read_file / list_files / search_files / git_diff / write_file / edit_file / delete_file /
+ * download_file / zip_directory / run_javascript, plus the remote runner quartet list_runners / runner_upload /
+ * runner_exec / runner_download (rule 40 - always present; `list_runners` answers its own no-active-runner line).
  * Hand-written JSON Schema (replacing the AI SDK's tool()/zodSchema()) + executors;
  * scope locked to the Project directory, the git repository internals (`.git`) are off-limits (all other hidden files/dirs are allowed;
  * app state lives outside the Project in project-meta/, so nothing else needs reserving);
@@ -24,7 +24,9 @@ import ReactNativeBlobUtil from "react-native-blob-util"
 import type { ToolCallKind } from "../core/chats"
 import { joinPath, readText, listDir, writeText, writeU8, exists, isDirectory, statOf, moveInto, unlink, unlinkRecursive } from "../core/fs"
 import { projectRoot, getProject } from "../core/projects"
-import { normalizeRelativePath, isLikelyBinaryExtension, matchGlob, sanitizeFilename, RESERVED_SEGMENTS } from "../core/paths"
+import { projectGitStatus, type GitStatus } from "../core/git"
+import { changedEntries } from "../core/git-status"
+import { normalizeRelativePath, normalizeProjectPath, isLikelyBinaryExtension, matchGlob, sanitizeFilename, RESERVED_SEGMENTS } from "../core/paths"
 import { detectContentKind, contentRejectionMessage } from "../core/file-sniff"
 import { stageDownloadTmp } from "../core/import-export"
 import { collectSelection, packSelectionToZip, resolveZipRelPath } from "../core/zip-pack"
@@ -70,6 +72,8 @@ const MAX_SEARCH_FILES = 500
 const MAX_SEARCH_MATCHES = 50
 const MAX_SEARCH_FILE_BYTES = 256 * 1024
 const MAX_SEARCH_TOTAL_CHARS = 8 * 1024 * 1024
+/** git_diff lists at most this many changed paths (same "one action's worth" budget as MAX_LIST_ENTRIES) */
+const MAX_GIT_DIFF_ENTRIES = 500
 
 /** download_file hard caps: streamed body size (Content-Length is only a pre-check, the stream counter is authoritative) and stall timeout (ms with zero bytes received) */
 export const MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
@@ -86,6 +90,20 @@ export function resolveToolPath(projectId: string, relPath: string): string {
     throw new Error(`Path is reserved and cannot be accessed by tools: ${relPath}`)
   }
   return joinPath(projectRoot(projectId), normalized)
+}
+
+/**
+ * Root-tolerant sibling of `resolveToolPath` (core/paths `normalizeProjectPath`): `""` / `.` resolve to the
+ * project root, `..` is clamped, a RESERVED segment throws. Use it ONLY for tools that immediately check
+ * existence / directory-ness afterwards (read_file / edit_file / list_files / search_files): a root-tolerant
+ * path in write_file or delete_file would target the Project root itself.
+ */
+export function resolveDirPath(projectId: string, relPath: string): string {
+  const normalized = normalizeProjectPath(relPath)
+  if (normalized === null) {
+    throw new Error(`Path is reserved and cannot be accessed by tools: ${relPath}`)
+  }
+  return normalized ? joinPath(projectRoot(projectId), normalized) : projectRoot(projectId)
 }
 
 /**
@@ -235,7 +253,7 @@ export function buildTools(projectId: string): ToolDef[] {
         if (!gate.ok) return gate
         const path = asString(args.path)
         if (!path) return { ok: false, error: "Missing required argument: path" }
-        const abs = resolveToolPath(projectId, path)
+        const abs = resolveDirPath(projectId, path)
         if (!(await exists(abs))) return { ok: false, error: `File not found: ${path}` }
         if (await isDirectory(abs)) return { ok: false, error: `Path is a directory, not a file: ${path}` }
         const tooLarge = await oversizeRejection(abs, MAX_READ_FILE_BYTES, "read")
@@ -301,7 +319,7 @@ export function buildTools(projectId: string): ToolDef[] {
         if (!gate.ok) return gate
         const path = asString(args.path)
         const pattern = asString(args.pattern).trim()
-        const target = path ? resolveToolPath(projectId, path) : root
+        const target = path ? resolveDirPath(projectId, path) : root
         if (!(await exists(target))) return { ok: false, error: `Path not found: ${path || "/"}` }
         if (!(await isDirectory(target))) return { ok: false, error: `Path is a file, not a directory: ${path || "/"}` }
         const state: WalkState = { out: [], truncated: false }
@@ -352,7 +370,7 @@ export function buildTools(projectId: string): ToolDef[] {
         }
         const path = asString(args.path)
         const include = asString(args.include).trim()
-        const target = path ? resolveToolPath(projectId, path) : root
+        const target = path ? resolveDirPath(projectId, path) : root
         if (!(await exists(target))) return { ok: false, error: `Path not found: ${path || "/"}` }
         if (!(await isDirectory(target))) return { ok: false, error: `Path is a file, not a directory: ${path || "/"}` }
         const state: WalkState = { out: [], truncated: false }
@@ -419,6 +437,66 @@ export function buildTools(projectId: string): ToolDef[] {
     },
 
     {
+      name: "git_diff",
+      description:
+        "Report this Project's working-tree changes as the Files page shows them: VS Code letters `U` untracked, " +
+        "`M` modified (staged edits included), `A` added, `D` deleted or missing, `C` unmerged; the worst letter wins. " +
+        "Returns `branch`, `hasHead`, `clean`, `changed` (always counted over the whole repository, even when `path` " +
+        "narrows the listing) and one `{ path, status, staged }` entry per path, sorted by path. `staged` true means the " +
+        "index already holds a change; the file may still carry unstaged edits, so only false proves it is not staged yet. " +
+        "An untracked directory is one entry naming the directory, not its contents. Status only: no file contents, " +
+        "no changes to the repository, and no repository is ever created.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: {
+            type: "string",
+            description:
+              "Project-relative file or directory to narrow the listing; omit or pass `.` for the whole Project. A file path matches exactly; a directory path matches everything under it.",
+          },
+        },
+      },
+      execute: async (args, ctx) => {
+        const gate = await gateGeneric("git_diff", ctx)
+        if (!gate.ok) return gate
+        // No RESERVED_SEGMENTS refusal here: `.git` can only ever filter to an empty listing, and every other
+        // tool refuses it because `.git` must never be READ. This tool reads no file content at all.
+        const norm = normalizeRelativePath(asString(args.path))
+
+        // Two distinct failures, never blurred: no repository at all vs. a repository that cannot be read.
+        // The tool never creates one (rule 34: repos appear on the first pull/push/clone only).
+        if (!(await exists(joinPath(root, ".git")))) {
+          return { ok: false, error: "This project is not a git repository." }
+        }
+        let status: GitStatus
+        try {
+          status = await projectGitStatus(projectId)
+        } catch (err: any) {
+          return { ok: false, error: `Git status failed: ${String(err?.message ?? err)}` }
+        }
+
+        const all = changedEntries(status)
+        // exact-or-prefix over STATUS DATA, never a filesystem probe: `missing`/`removed` paths do not exist on
+        // disk, so stat-ing the path would silently drop their D entries.
+        const selected = norm ? all.filter((e) => e.path === norm || e.path.startsWith(`${norm}/`)) : all
+        const files = selected.slice(0, MAX_GIT_DIFF_ENTRIES)
+        const payload: Record<string, unknown> = {
+          ok: true,
+          branch: status.branch,
+          hasHead: status.hasHead,
+          clean: status.clean,
+          changed: status.changed,
+          files,
+        }
+        if (selected.length > files.length) {
+          payload.truncated = true
+          payload.note = `Listing truncated at ${MAX_GIT_DIFF_ENTRIES} entries`
+        }
+        return payload
+      },
+    },
+
+    {
       name: "write_file",
       description:
         "Create or overwrite a text file inside the Project workspace. Prefer edit_file for partial edits of existing files. An existing file at the path is overwritten.",
@@ -481,7 +559,7 @@ export function buildTools(projectId: string): ToolDef[] {
         if (!path) return { ok: false, error: "Missing required argument: path" }
         if (!oldString) return { ok: false, error: "Missing required argument: old_string (must be non-empty)" }
         if (args.new_string === undefined) return { ok: false, error: "Missing required argument: new_string (pass an empty string to delete)" }
-        const abs = resolveToolPath(projectId, path)
+        const abs = resolveDirPath(projectId, path)
         if (!(await exists(abs))) {
           return { ok: false, error: `File not found: ${path}. Use write_file to create a new file.` }
         }

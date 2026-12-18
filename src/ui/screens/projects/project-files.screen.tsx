@@ -17,6 +17,7 @@ import { useSnapshot } from "valtio"
 import { runtime } from "../../../state/runtime"
 import { listProjectFiles, projectDir, projectRoot, createProjectDir, type ProjectDirEntry } from "../../../core/projects"
 import { projectGitStatus, type GitStatus } from "../../../core/git"
+import { buildDiffIndex, dirDirty, fileBadge, type DiffBadge } from "../../../core/git-status"
 import { RESERVED_SEGMENTS } from "../../../core/paths"
 import { unlinkRecursive, exists, joinPath, move } from "../../../core/fs"
 import { exportProjectZip, importFilesIntoProject } from "../../../core/import-export"
@@ -36,60 +37,6 @@ import type { RootStackParamList } from "../../../app/app.ui.navigator"
 import type { NativeStackScreenProps } from "@react-navigation/native-stack"
 
 type Props = NativeStackScreenProps<RootStackParamList, "ProjectFiles">
-
-/** Diff badge letters (VS Code vocabulary); a path landing in several JGit sets keeps the worst one. */
-type DiffBadge = "C" | "M" | "A" | "D" | "U"
-const BADGE_RANK: Record<DiffBadge, number> = { C: 4, M: 3, A: 2, D: 1, U: 0 }
-
-type DiffIndex = {
-  /** Repo-relative file path -> badge */
-  files: Map<string, DiffBadge>
-  /** Untracked entries: JGit reports a whole untracked directory as ONE entry, descendants inherit U */
-  untracked: string[]
-  /** Every ancestor directory of a changed path - directories only answer "is anything in here dirty" */
-  dirtyDirs: Set<string>
-}
-
-/** Repo-wide status -> lookup tables (O(1) per visible row instead of per-row set scans). */
-function buildDiffIndex(st: GitStatus): DiffIndex {
-  const files = new Map<string, DiffBadge>()
-  const put = (paths: string[], badge: DiffBadge) => {
-    for (const p of paths) {
-      const prev = files.get(p)
-      if (!prev || BADGE_RANK[badge] > BADGE_RANK[prev]) files.set(p, badge)
-    }
-  }
-  put(st.unmerged, "C")
-  put(st.modified, "M")
-  // `staged` is newer than the rest of the payload: tolerate an APK whose native module predates it
-  put(st.staged ?? [], "M")
-  put(st.added, "A")
-  put([...st.removed, ...st.missing], "D")
-
-  const dirtyDirs = new Set<string>()
-  const markAncestors = (p: string) => {
-    const parts = p.split("/")
-    for (let i = 1; i < parts.length; i++) dirtyDirs.add(parts.slice(0, i).join("/"))
-  }
-  for (const p of files.keys()) markAncestors(p)
-  for (const p of st.untracked) markAncestors(p)
-  return { files, untracked: st.untracked, dirtyDirs }
-}
-
-const isUnderUntracked = (index: DiffIndex, rel: string): boolean =>
-  index.untracked.some((u) => rel === u || rel.startsWith(`${u}/`))
-
-/** Files answer with their worst state (U when their parent untracked directory was never staged). */
-function fileBadge(index: DiffIndex, rel: string): DiffBadge | null {
-  const exact = index.files.get(rel)
-  if (exact) return exact
-  return isUnderUntracked(index, rel) ? "U" : null
-}
-
-/** Directories are fixed M whenever anything below them changed (untracked included; conflicts stay file-level). */
-function dirDirty(index: DiffIndex, rel: string): boolean {
-  return index.dirtyDirs.has(rel) || isUnderUntracked(index, rel)
-}
 
 const NOOP = () => {}
 
