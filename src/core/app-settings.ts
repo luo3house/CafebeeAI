@@ -32,10 +32,10 @@ export const AppSettingsSpecSchema = z.object({
     .refine((v) => (FONT_SCALE_PRESETS_LOCAL as readonly number[]).includes(v), "font_scale must be one of 0.9, 1, 1.1, 1.25")
     .optional(),
   auto_approve_writes: z.boolean().optional(),
+  // (kept in the schema ONLY for load tolerance of old backups - the key is never read, never applied, and
+  //  never written back; the Agent Mode rollout replaced it. Same for `runner_enabled` below.)
   // persisted locally (rule 39) but NEVER applied on import - enabling needs the interactive permission ask
   completion_notifications: z.boolean().optional(),
-  // persisted locally (rule 40) but NEVER applied on import - enabling accepts files leaving the device and
-  // arbitrary commands running on a remote machine, so it must be flipped locally
   runner_enabled: z.boolean().optional(),
   // Experimental (rule 41): auto-nudge when the model goes silent right after tool results. Applied on import
   // (safe keys - no permission / security semantics). Blank nudge text = the built-in default in llm/chat.ts.

@@ -4,7 +4,7 @@
  * settles (result / error / timeout / abort), which destroys the renderer and anything the code leaked with it.
  * One-shot per call, never reused. Mounted inside GlobalHosts so background turns can evaluate while any screen is
  * on top. The 10s wall clock (EVAL_LIMITS.timeoutMs) is armed at mount = slot acquisition; the queue wait is not
- * counted. WebView hardening mirrors FormFullScreen (navigation blocked, no file access, no multi-window).
+ * counted. WebView hardening: navigation blocked, no file access, no multi-window (same profile the removed FormFullScreen used).
  */
 import React, { useCallback, useEffect, useMemo, useRef } from "react"
 import { StyleSheet, View } from "react-native"

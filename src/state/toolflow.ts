@@ -1,10 +1,17 @@
 /**
- * toolflow: the `write_file` / `edit_file` / `delete_file` / `download_file` / `zip_directory` / `run_javascript` user-confirmation bridge (inline in the tool_call card, no dialog).
- * Two-layer approval (highest priority first):
- *   1. App-level auto-approve switch (settings.autoApproveWrites) → short-circuit pass, never queued;
- *   2. Per-card confirmation (default): the pending queue matches by toolCallId to the owning tool card, which shows
- *      approve/reject ([Reject][Approve] write/edit/delete/run_javascript, [Reject][Open][Approve] download; Open is inspection-only).
- * A pending item is the "awaiting confirmation" state itself (same shape as formflow; tool cards query the queue by toolCallId to render buttons);
+ * toolflow: the per-tool-call user-confirmation bridge (inline on the tool_call card, no dialog). The gate is
+ * the AGENT MODE (core/agent-modes.ts), tri-state: every tool call checks `permissionFor(agentModeId, tool)` -
+ * approve = run immediately (no card ever appears), deny = refuse immediately (terminal Rejected card, no
+ * pending item, no notification), ask = pause on a pending card. The mode is read per call from the
+ * conversation binding (a mode switch takes effect on not-yet-executed calls at once).
+ * A missing/unknown tool key in a mode reads as OFF (approval required) - the conservative default.
+ *
+ * Card forms by tool (the pending queue matches by toolCallId to the owning tool card):
+ *   write/edit/delete/download/zip/run_javascript/runner_upload/runner_download keep their rich hub cards
+ *   ([Reject][Approve] - and [Reject][Open][Approve] for download; Open is inspection-only);
+ *   read_file/list_files/search_files/list_runners/runner_exec get the GENERIC card: [Reject][Approve] with a
+ *   "The call runs after approval." approvalNote on the ToolDetail page.
+ * A pending item is the "awaiting confirmation" state itself (tool cards query the queue by toolCallId to render buttons);
  * "don't ask again in this session" and WriteToolScope were removed along with the dialog.
 * The pending union is discriminated on `tool`: write/edit/download carry path/url/overwrite, delete carries path + the frozen
  * `isDirectory` flag (drives the ToolDetail approvalNote warning copy), zip_directory carries the frozen base/paths/output + the
@@ -15,11 +22,21 @@
  * Stop/preempt/abort wrap-up clears only this conversation's pending items (cancelWriteConfirmationsFor), leaving other parallel conversations untouched.
  */
 import { proxy } from "valtio"
-import { settings } from "./settings"
+import { kAgentModeStore } from "../core/agent-modes"
 import { notifyHumanWait } from "./notifications"
 import type { ToolCallKind } from "../core/chats"
 
+/**
+ * Unified reject result text for EVERY tool (en-US, model-facing; rule 14). One string on purpose: a human
+ * rejection and an agent-mode `deny` must be indistinguishable to the model, so it never reads "the user said
+ * no just now" from an automatic refusal and re-asks.
+ */
+export const USER_REJECTED_ERROR = "This call was rejected"
+
 export type WriteToolName = "write_file" | "edit_file" | "download_file" | "delete_file"
+
+/** Tools whose only gate is the generic [Reject][Approve] card (no rich frozen-snapshot hub) */
+export type GenericGateTool = "read_file" | "list_files" | "search_files" | "git_diff" | "list_runners" | "runner_exec"
 
 interface PendingBase {
   id: string
@@ -99,6 +116,15 @@ export interface PendingDeleteConfirmation extends PendingBase {
 }
 
 /**
+ * Generic gate card for the tools with no rich frozen-snapshot hub (read_file / list_files / search_files /
+ * list_runners / runner_exec): [Reject][Approve] + a "The call runs after approval." approvalNote on ToolDetail.
+ * Approve runs the call with its original arguments (reads are non-destructive; nothing is frozen).
+ */
+export interface PendingGenericConfirmation extends PendingBase {
+  tool: GenericGateTool
+}
+
+/**
  * zip_directory (rule 43): packs a Project selection into a .zip inside the Project, so it is a write
  * confirmation card. The frozen snapshot is the resolved base + paths + output (rule 4); the walk + zipSync + write run
  * at Approve time, and the request-time plan counts ride the card as the approvalNote ("N files · M bytes as
@@ -125,6 +151,7 @@ export type PendingToolConfirmation =
   | PendingZipConfirmation
   | PendingRunnerUpload
   | PendingRunnerDownload
+  | PendingGenericConfirmation
 
 /** download_file transfer progress (toolCallId → bytes); total = 0 means the server sent no usable Content-Length */
 export interface DownloadProgress {
@@ -154,8 +181,15 @@ req:
     | Omit<PendingZipConfirmation, "id" | "createdAt">
     | Omit<PendingRunnerUpload, "id" | "createdAt">
     | Omit<PendingRunnerDownload, "id" | "createdAt">
+    | Omit<PendingGenericConfirmation, "id" | "createdAt">,
+  agentModeId: string
 ): Promise<boolean> {
-  if (settings.autoApproveWrites) return Promise.resolve(true)
+  // Agent mode gate (tri-state, rule 4): approve = run immediately with no card; deny = refuse immediately
+  // (never enters the pending queue and never notifies - nobody is being asked) and the transcript shows the
+  // same terminal Rejected card a human rejection produces; ask = park on the approval card below.
+  const permission = kAgentModeStore().permissionFor(agentModeId, req.tool)
+  if (permission === "approve") return Promise.resolve(true)
+  if (permission === "deny") return Promise.resolve(false)
   return new Promise((resolve) => {
     const item = {
       ...req,
@@ -170,50 +204,63 @@ req:
 }
 
 export function requestWriteConfirmation(
-  req: Omit<PendingWriteConfirmation, "id" | "createdAt">
+  req: Omit<PendingWriteConfirmation, "id" | "createdAt">,
+  agentModeId: string
 ): Promise<boolean> {
-  return requestConfirmation(req)
+  return requestConfirmation(req, agentModeId)
 }
 
-/** Same bridge as write confirmation (auto-approve governs it too); the card renders [Reject][Approve] and the ToolDetail approvalNote carries the delete warning */
-export function requestDeleteConfirmation(req: Omit<PendingDeleteConfirmation, "id" | "createdAt">): Promise<boolean> {
-  return requestConfirmation(req)
+/** Same bridge as write confirmation (the agent-mode gate governs it too); the card renders [Reject][Approve] and the ToolDetail approvalNote carries the delete warning */
+export function requestDeleteConfirmation(req: Omit<PendingDeleteConfirmation, "id" | "createdAt">, agentModeId: string): Promise<boolean> {
+  return requestConfirmation(req, agentModeId)
 }
 
-/** Same bridge as write confirmation (auto-approve governs it too); the card renders [Reject][Open][Approve] for it */
+/** Same bridge as write confirmation (the agent-mode gate governs it too); the card renders [Reject][Open][Approve] for it */
 export function requestDownloadConfirmation(
-  req: Omit<PendingWriteConfirmation, "id" | "createdAt" | "content" | "oldContent"> & { tool: "download_file"; url: string }
+  req: Omit<PendingWriteConfirmation, "id" | "createdAt" | "content" | "oldContent"> & { tool: "download_file"; url: string },
+  agentModeId: string
 ): Promise<boolean> {
-  return requestConfirmation(req)
+  return requestConfirmation(req, agentModeId)
 }
 
-/** Same bridge again (auto-approve governs it too); the card renders [Reject][Approve] and carries the frozen code snapshot */
-export function requestEvalConfirmation(req: Omit<PendingEvalConfirmation, "id" | "createdAt">): Promise<boolean> {
-  return requestConfirmation(req)
+/** Same bridge again (the agent-mode gate governs it too); the card renders [Reject][Approve] and carries the frozen code snapshot */
+export function requestEvalConfirmation(req: Omit<PendingEvalConfirmation, "id" | "createdAt">, agentModeId: string): Promise<boolean> {
+  return requestConfirmation(req, agentModeId)
 }
 
-/** zip_directory approval (rule 43): the .zip lands in the Project, so this is the write bridge (auto-approve governs it too) */
-export function requestZipConfirmation(req: Omit<PendingZipConfirmation, "id" | "createdAt">): Promise<boolean> {
-  return requestConfirmation(req)
+/** zip_directory approval (rule 43): the .zip lands in the Project, so this is the write bridge (the agent-mode gate governs it too) */
+export function requestZipConfirmation(req: Omit<PendingZipConfirmation, "id" | "createdAt">, agentModeId: string): Promise<boolean> {
+  return requestConfirmation(req, agentModeId)
 }
-
-
 
 /**
- * runner_upload approval (rule 40). Same bridge, so `settings.autoApproveWrites` governs it too - the destination is
+ * Generic gate for read_file / list_files / search_files / list_runners / runner_exec (the agent-mode gate
+ * governs it too): the card renders [Reject][Approve], Approve runs the call with its original arguments.
+ */
+export function requestApproval(
+  req: Omit<PendingGenericConfirmation, "id" | "createdAt">,
+  agentModeId: string
+): Promise<boolean> {
+  return requestConfirmation(req, agentModeId)
+}
+
+/**
+ * runner_upload approval (rule 40). Same bridge, so the agent-mode gate governs it too - the destination is
  * an endpoint the user configured themselves, which is why per-file approval would be a tax rather than a safeguard.
  */
 export function requestRunnerUploadConfirmation(
-  req: Omit<PendingRunnerUpload, "id" | "createdAt">
+  req: Omit<PendingRunnerUpload, "id" | "createdAt">,
+  agentModeId: string
 ): Promise<boolean> {
-  return requestConfirmation(req)
+  return requestConfirmation(req, agentModeId)
 }
 
-/** runner_download approval: the files land in the Project, so this one is always asked for. */
+/** runner_download approval: the files land in the Project, so this one is a write-class gate. */
 export function requestRunnerDownloadConfirmation(
-  req: Omit<PendingRunnerDownload, "id" | "createdAt">
+  req: Omit<PendingRunnerDownload, "id" | "createdAt">,
+  agentModeId: string
 ): Promise<boolean> {
-  return requestConfirmation(req)
+  return requestConfirmation(req, agentModeId)
 }
 
 export function resolveWriteConfirmation(id: string, approved: boolean): void {

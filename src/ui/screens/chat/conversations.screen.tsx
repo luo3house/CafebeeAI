@@ -1,7 +1,7 @@
 /**
  * Conversations page: lists all conversations of the current Project with create/switch/rename/delete (CRUD).
  * Row badges for multi-session parallelism WIP (priority: Needs attention > Error > Running):
- * - Needs attention = the conversation has a pending write card awaiting approval / form awaiting fill (derived live from toolflow/formflow pending, not gated by read state);
+ * - Needs attention = the conversation has a pending tool approval (derived live from toolflow pending, not gated by read state);
  * - Error = the last assistant reply failed and is unread (lastAssistantId ≠ lastReadId from the UI state file;
  *   entering the conversation / sending / foreground finalization mark read and clear the badge; a background finalization failure naturally lights it up);
  * - Running = the conversation's turn is in flight (registry entry.streaming, live).
@@ -20,8 +20,8 @@ import { chatSessions, sessionKey, bindConversation, ensureLandingConversationId
 import { kChatStore, type ConversationBrief, type ChatMessage } from "../../../core/chats"
 import { loadProjectUiStates, type ConversationUiState } from "../../../core/ui-state"
 import { toolflow } from "../../../state/toolflow"
-import { formflow } from "../../../state/formflow"
 import { showToast } from "../../../state/toast"
+import { showNotice } from "../../../state/notice"
 import { ConfirmDialog } from "../../components/confirm-dialog"
 import { AppPressable } from "../../components/app-pressable"
 import { dialogCompact } from "../../components/dialog-compact"
@@ -48,19 +48,15 @@ export function ConversationsScreen({ navigation }: Props) {
   const snap = useSnapshot(runtime)
   const sessionsSnap = useSnapshot(chatSessions)
   const toolSnap = useSnapshot(toolflow)
-  const formSnap = useSnapshot(formflow)
   const [briefs, setBriefs] = useState<ConversationBrief[]>([])
   const [uiStates, setUiStates] = useState<Record<string, ConversationUiState>>({})
   const [refreshing, setRefreshing] = useState(false)
-  const [creating, setCreating] = useState(false)
-  const [newTitle, setNewTitle] = useState("")
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameTitle, setRenameTitle] = useState("")
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [menuFor, setMenuFor] = useState<string | null>(null)
   const keyboardLift = useKeyboardLift()
   const dlgStyle = dialogLiftStyle(keyboardLift)
-  const createInputRef = useModalInputFocus(creating)
   const renameInputRef = useModalInputFocus(renamingId !== null)
 
   const refresh = useCallback(async () => {
@@ -71,6 +67,24 @@ export function ConversationsScreen({ navigation }: Props) {
     setUiStates(ui)
     runtime.conversations = list.map((b) => b.conversation)
   }, [snap.currentProjectId])
+
+  /**
+   * Create + enter directly, with no title prompt: `ChatStore.create` allows an empty title (rendered as
+   * "Untitled conversation") and the summarizer fills it in after the first turn (rule 23), so asking for a
+   * name up front was an extra step for nothing.
+   */
+  const createConversation = useCallback(async () => {
+    const pid = runtime.currentProjectId
+    if (!pid) return
+    try {
+      const conv = await kChatStore().create(pid)
+      await bindConversation(pid, conv.id, { markRead: true })
+      await refresh()
+      navigation.goBack()
+    } catch (err: any) {
+      showNotice(String(err?.message ?? err), { title: "Create failed" })
+    }
+  }, [refresh, navigation])
 
   useFocusEffect(
     useCallback(() => {
@@ -87,28 +101,20 @@ export function ConversationsScreen({ navigation }: Props) {
     }
   }, [refresh])
 
+  // Header "+" = create and land in the new (untitled) conversation immediately: the conversation name is
+  // auto-filled by the summarizer (rule 23), so asking for a title up front was an extra step for nothing.
+  // Repeated taps before leaving the list do create several empty conversations - deliberate, user-owned.
   useLayoutEffect(() => {
     navigation.setOptions({
-      headerRight: () => <IconButton icon="plus" size={20} onPress={() => setCreating(true)} />,
+      headerRight: () => <IconButton icon="plus" size={20} onPress={() => void createConversation()} />,
     })
-  }, [navigation])
+  }, [navigation, createConversation])
 
   const openConversation = async (convId: string) => {
     const pid = snap.currentProjectId
     if (!pid) return
     // Explicit entry = marks read (clears the "Error" badge; live "Needs attention/Running" are never gated)
     await bindConversation(pid, convId, { markRead: true })
-    navigation.goBack()
-  }
-
-  const createConversation = async () => {
-    const pid = snap.currentProjectId
-    if (!pid) return
-    const conv = await kChatStore().create(pid, { title: newTitle.trim() || undefined })
-    setCreating(false)
-    setNewTitle("")
-    await bindConversation(pid, conv.id, { markRead: true })
-    await refresh()
     navigation.goBack()
   }
 
@@ -150,7 +156,7 @@ export function ConversationsScreen({ navigation }: Props) {
     const cid = brief.conversation.id
     const entry = pid ? sessionsSnap[sessionKey(pid, cid)] : undefined
 
-    const needsAction = !!pid && (toolSnap.pending.some((p) => p.projectId === pid && p.convId === cid) || formSnap.pending.some((p) => p.projectId === pid && p.convId === cid))
+    const needsAction = !!pid && toolSnap.pending.some((p) => p.projectId === pid && p.convId === cid)
     if (needsAction) return { icon: "bell-ring-outline", label: "Needs attention", tone: "action" }
 
     let lastAssistantId: string | null = brief.lastAssistantId
@@ -248,19 +254,6 @@ export function ConversationsScreen({ navigation }: Props) {
         }}
       />
 
-      <AppDialog visible={creating} onDismiss={() => setCreating(false)} style={dlgStyle}>
-        <AppDialog.Title style={dialogCompact.title}>New conversation</AppDialog.Title>
-        <AppDialog.Content style={dialogCompact.content}>
-          <TextInput ref={createInputRef} mode="outlined" dense label="Conversation title (optional)" value={newTitle} onChangeText={setNewTitle} />
-        </AppDialog.Content>
-        <AppDialog.Actions style={dialogCompact.actions}>
-          <DialogButton onPress={() => setCreating(false)}>Cancel</DialogButton>
-          <DialogButton mode="contained" onPress={createConversation}>
-            Create
-          </DialogButton>
-        </AppDialog.Actions>
-      </AppDialog>
-
       <AppDialog visible={renamingId !== null} onDismiss={() => setRenamingId(null)} style={dlgStyle}>
         <AppDialog.Title style={dialogCompact.title}>Rename conversation</AppDialog.Title>
         <AppDialog.Content style={dialogCompact.content}>
@@ -278,9 +271,7 @@ export function ConversationsScreen({ navigation }: Props) {
         visible={deletingId !== null}
         title="Delete conversation"
         body={
-          deletingId &&
-          (toolSnap.pending.some((p) => p.projectId === snap.currentProjectId && p.convId === deletingId) ||
-            formSnap.pending.some((p) => p.projectId === snap.currentProjectId && p.convId === deletingId))
+          deletingId && toolSnap.pending.some((p) => p.projectId === snap.currentProjectId && p.convId === deletingId)
             ? "This conversation is waiting for your confirmation. Deleting will abort its turn and can't be undone. Delete?"
             : deletingId && sessionsSnap[sessionKey(snap.currentProjectId, deletingId)]?.streaming
             ? "This conversation is still generating. Deleting will abort its turn and can't be undone. Delete?"

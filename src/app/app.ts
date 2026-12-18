@@ -9,6 +9,7 @@ import { kSecretStore } from "../core/secrets"
 import { kGitApp } from "../core/git"
 import { kSystemPromptStore } from "../core/system-prompts"
 import { kSkillStore } from "../core/skills"
+import { kAgentModeStore } from "../core/agent-modes"
 import { kRunnerRegistry } from "../core/runners"
 import { kRunnerCaStore } from "../core/runner-ca"
 import { hydrateAppSettings } from "../state/settings"
@@ -44,6 +45,7 @@ class App {
       kGitApp().load(),
       kSystemPromptStore().load(),
       kSkillStore().load(),
+      kAgentModeStore().load(),
       // Remote runner (rule 40): registry (runners.json) + the CA/leaf public records (runner-ca.json).
       // Both are plain metadata; their secret halves live in EncryptedStorage and are read per call.
       kRunnerRegistry().load(),

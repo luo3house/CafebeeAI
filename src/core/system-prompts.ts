@@ -1,174 +1,149 @@
 /**
- * Global System Prompt registry: reusable assistant prompts shared by every Project (no secrets), stored in
- * `<appRoot>/system-prompts.json` next to providers.json / git-options.json (rule 35). Conversations bind to an
- * entry by id (`Conversation.systemPromptId`); when the id is absent - or points at a deleted custom entry - the
- * send path falls back lazily to the built-in Ask prompt (nothing is rewritten on delete).
+ * App-level single System Prompt (rule 35, single-prompt rewrite 2026-11-28): ONE global prompt shared by
+ * every Project and every conversation - the multi-entry registry (picker dialog / CRUD page / per-conversation
+ * `systemPromptId` binding / built-in Ask+Code rows) was removed as a clean break. `Conversation.systemPromptId`
+ * is legacy and ignored; old `system-prompts.json` (the registry file) is deleted at startup.
  *
- * Built-in entries (added 2026-11-23; the old "Default" pseudo-entry is renamed "Ask"): "Ask" (the fallback text,
- * formerly `DEFAULT_SYSTEM_PROMPT` in llm/chat.ts) and "Code" (a coding-agent preset) are NEVER stored rows.
- * They surface in the picker / CRUD list pinned first with stable ids, are not renameable and not deletable, and
- * tapping either opens the TextEditor READ-ONLY. Custom rows open the editor for editing.
+ * Storage: `<appRoot>/system-prompt.json` IS its own transfer document (same convention as app-settings.json):
+ * `{ kind: "v1/system_prompt", spec: { value } }` where `value` is the raw prompt text. The editor page shows
+ * that text as a YAML document (`value: string` under a `# {{var}} - description` comment block) - the comment
+ * block is template decoration only and is NEVER persisted or exported.
  *
- * Loaded once at bootstrap (`kApp`); the in-memory cache is authoritative afterwards, mutations persist atomically.
+ * Variables: `{{current_time}}` (double curly braces) is substituted at WIRE-BUILD time only (llm/chat.ts) -
+ * history / disk / exports keep the literal placeholder, so Regenerate picks up a fresh value. Unknown
+ * placeholders pass through unchanged. New variables register in VARIABLES + VARIABLE_COMMENTS.
+ *
+ * Default content = the old built-in "Code" prompt text + a trailing `- Current time: {{current_time}}.` rule
+ * line; when nothing is saved yet the editor opens with that default as the editable `value` content.
  */
-import { joinPath, readText, ensureDir, exists, atomicWriteText, appRootPath } from "./fs"
-import { uuid32 } from "./uuid"
-import { lazyInit } from "./lazy"
+import { parse, stringify } from "yaml"
 import Config from "react-native-config"
 import { APP_NAME } from "../app/app.constants"
-
-export interface SystemPromptEntry {
-  id: string
-  name: string
-  content: string
-  createdAt: number
-  updatedAt: number
-}
-
-export const SYSTEM_PROMPT_NAME_MAX = 24
+import { joinPath, readText, ensureDir, atomicWriteText, unlink, appRootPath } from "./fs"
+import { lazyInit } from "./lazy"
 
 // ---------------------------------------------------------------------------
-// Built-in read-only entries (stable reserved ids - uuid32 never collides)
+// Template: default prompt value + the variable comment block shown above `value:`
 // ---------------------------------------------------------------------------
 
-export const SYSTEM_PROMPT_ASK_ID = "builtin-ask"
-export const SYSTEM_PROMPT_CODE_ID = "builtin-code"
-
-export const ASK_SYSTEM_PROMPT = `You are an assistant running inside ${Config.APP_NAME || APP_NAME}. You work in a "Project workspace": the workspace is a directory, and you can use tools to read, search, create, and edit files.
-Rules:
-- Inspect the workspace first: use list_files / search_files to locate relevant code, then read_file the specific parts. Prefer searching over blindly reading many files.
-- To modify an existing file, prefer edit_file (exact string replacement) over rewriting the whole file. Use write_file only to create new files or when a full rewrite is truly needed.
-- File writes require the user's approval unless auto-approval is enabled; this is expected behavior. A rejected write means the user declined - do not retry it.
-- Writes are applied with exactly the content the user approved at confirmation time; the workspace may change while you wait. If the user says they modified files outside the chat, re-read them with read_file before assuming their contents.
-- Only do what the user asks, and keep your answers concise.`
-
-export const CODE_SYSTEM_PROMPT = `You are a coding agent running inside ${Config.APP_NAME || APP_NAME}. You work in a "Project workspace": the workspace is a directory, and you can use tools to read, search, create, and edit files.
+export const DEFAULT_PROMPT_VALUE = `You are a coding agent running inside ${Config.APP_NAME || APP_NAME}. You work in a "Project workspace": the workspace is a directory, and you can use tools to read, search, create, and edit files.
 Rules:
 - Inspect before changing: use list_files / search_files to locate the relevant code, then read_file the specific parts; never assume file contents.
 - Follow the project's existing language, style and conventions; make the smallest change that correctly implements the request.
 - Prefer edit_file (exact string replacement) over rewriting whole files. Use write_file only to create new files or when a full rewrite is truly needed.
 - File writes require the user's approval unless auto-approval is enabled; this is expected behavior. A rejected write means the user declined - do not retry it.
-- Only do what the user asks, and keep your answers concise.`
+- Only do what the user asks, and keep your answers concise.
+- Current time: {{current_time}}.`
 
-/** Fresh objects per call - built-ins must never be mutated through the store's update paths. */
-export function builtinSystemPrompts(): SystemPromptEntry[] {
-  return [
-    { id: SYSTEM_PROMPT_ASK_ID, name: "Ask", content: ASK_SYSTEM_PROMPT, createdAt: 0, updatedAt: 0 },
-    { id: SYSTEM_PROMPT_CODE_ID, name: "Code", content: CODE_SYSTEM_PROMPT, createdAt: 0, updatedAt: 0 },
-  ]
+/** YAML `#` comment block above `value:` documenting every variable (format: `# {{name}} - description`). */
+export const VARIABLE_COMMENTS: string[] = [
+  "# {{current_time}} - Current date and time (ISO 8601 with timezone), substituted at request time.",
+]
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n)
 }
 
-export function isBuiltinSystemPromptId(id: string | null | undefined): boolean {
-  return id === SYSTEM_PROMPT_ASK_ID || id === SYSTEM_PROMPT_CODE_ID
-}
-
-function validEntry(value: unknown): value is SystemPromptEntry {
-  const e = value as SystemPromptEntry
+/** Current time as ISO 8601 with local timezone offset (e.g. 2026-11-28T14:33:00+08:00) */
+function isoNowLocal(): string {
+  const d = new Date()
+  const offMin = -d.getTimezoneOffset() // minutes east of UTC
+  const sign = offMin >= 0 ? "+" : "-"
+  const abs = Math.abs(offMin)
   return (
-    !!e &&
-    typeof e.id === "string" &&
-    typeof e.name === "string" &&
-    typeof e.content === "string" &&
-    typeof e.createdAt === "number" &&
-    typeof e.updatedAt === "number"
+    `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}` +
+    `T${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}` +
+    `${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`
   )
 }
 
-/** Name checks (single source of the en-US copy for dialogs + notices): non-empty, ≤ cap, unique case-insensitively. */
-export function validatePromptName(raw: string, taken: (lower: string) => boolean): string | null {
-  const name = raw.trim()
-  if (!name) return "Name cannot be empty"
-  if (name.length > SYSTEM_PROMPT_NAME_MAX) return `Name cannot be longer than ${SYSTEM_PROMPT_NAME_MAX} characters`
-  if (taken(name.toLowerCase())) return "A prompt with this name already exists"
-  return null
+/** Registry of template variables substituted at request time (name -> fresh value per substitution call) */
+const VARIABLES: Record<string, () => string> = {
+  current_time: isoNowLocal,
 }
 
+/** Substitute `{{name}}` placeholders at wire-build time; unknown placeholders pass through unchanged. */
+export function substituteVars(text: string): string {
+  return text.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (whole, name: string) => VARIABLES[name]?.() ?? whole)
+}
+
+// ---------------------------------------------------------------------------
+// Editor document: the YAML shown in the editor (comments + `value: <string>`)
+// ---------------------------------------------------------------------------
+
+/** Render the editor document for a prompt value: the variable comment block + a `value: <string>` mapping. */
+export function renderPromptYaml(value: string): string {
+  return `${VARIABLE_COMMENTS.join("\n")}\n${stringify({ value })}`
+}
+
+/**
+ * Parse + validate the editor document (strict): single YAML document, exactly one top-level key `value`,
+ * value a non-blank string (block scalars legal). Multi-document / extra keys / empty value are rejected
+ * with an en-US single-line message (the caller shows it as a problem notice).
+ */
+export function parsePromptYaml(text: string): { ok: true; value: string } | { ok: false; message: string } {
+  let doc: unknown
+  try {
+    doc = parse(text) // throws on multi-document input
+  } catch (err: any) {
+    return { ok: false, message: `Invalid YAML: ${String(err?.message ?? err)}` }
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+    return { ok: false, message: "The document must be a YAML mapping with a single `value` key" }
+  }
+  const keys = Object.keys(doc as Record<string, unknown>)
+  if (keys.length !== 1 || keys[0] !== "value") {
+    return { ok: false, message: "The document must contain exactly one key: `value`" }
+  }
+  const value = (doc as Record<string, unknown>).value
+  if (typeof value !== "string" || value.trim().length === 0) {
+    return { ok: false, message: "`value` must be a non-empty string" }
+  }
+  return { ok: true, value }
+}
+
+// ---------------------------------------------------------------------------
+// Store
+// ---------------------------------------------------------------------------
+
 class SystemPromptStore {
-  private prompts: SystemPromptEntry[] = []
+  /** Saved prompt text, or null when nothing was saved yet (the effective value then falls back to the default) */
+  private value: string | null = null
 
   async load(): Promise<void> {
     await ensureDir(appRootPath())
-    const path = this.path()
-    if (!(await exists(path))) return
+    // Legacy multi-entry registry (rule 35 pre-rewrite): deleted at startup - clean break, no migration.
     try {
-      const raw = JSON.parse(await readText(path)) as { prompts?: unknown }
-      this.prompts = Array.isArray(raw.prompts) ? (raw.prompts.filter(validEntry) as SystemPromptEntry[]) : []
+      await unlink(joinPath(appRootPath(), "system-prompts.json"))
     } catch {
-      this.prompts = []
+      // absent is the normal case
+    }
+    try {
+      const raw = JSON.parse(await readText(this.path())) as { spec?: { value?: unknown } }
+      const value = raw?.spec?.value
+      this.value = typeof value === "string" && value.trim().length > 0 ? value : null
+    } catch {
+      this.value = null
     }
   }
 
   private path(): string {
-    return joinPath(appRootPath(), "system-prompts.json")
+    return joinPath(appRootPath(), "system-prompt.json")
   }
 
-  private async persist(): Promise<void> {
-    await atomicWriteText(this.path(), JSON.stringify({ prompts: this.prompts }, null, 2))
+  /** Saved value or null (the editor uses this to decide whether to show the default template) */
+  getValue(): string | null {
+    return this.value
   }
 
-  /** CRUD page + picker order: built-ins pinned first (Ask, Code), then stored rows localeCompare by name. */
-  list(): SystemPromptEntry[] {
-    return [...builtinSystemPrompts(), ...[...this.prompts].sort((a, b) => a.name.localeCompare(b.name))]
+  /** Value the send path uses: the saved text, else the default template. */
+  effectiveValue(): string {
+    return this.value ?? DEFAULT_PROMPT_VALUE
   }
 
-  /** Resolution view used by the send path / UI: built-in or stored entry. */
-  get(id: string | null | undefined): SystemPromptEntry | undefined {
-    if (!id) return undefined
-    return builtinSystemPrompts().find((b) => b.id === id) ?? this.prompts.find((p) => p.id === id)
-  }
-
-  private storedOnly(id: string): SystemPromptEntry | undefined {
-    return this.prompts.find((p) => p.id === id)
-  }
-
-  nameTaken(raw: string, exceptId?: string): boolean {
-    const lower = raw.trim().toLowerCase()
-    if (builtinSystemPrompts().some((b) => b.name.toLowerCase() === lower)) return true
-    return this.prompts.some((p) => p.id !== exceptId && p.name.toLowerCase() === lower)
-  }
-
-  async create(name: string, content: string): Promise<SystemPromptEntry> {
-    return this.createAt(uuid32(), name, content)
-  }
-
-  /**
-   * Id-preserving create used by the System prompt YAML import (rule 38). Built-in ids are reserved and a
-   * colliding stored id is rejected - the import checks first, this guard backstops direct callers.
-   */
-  async createWithId(id: string, name: string, content: string): Promise<SystemPromptEntry> {
-    if (isBuiltinSystemPromptId(id)) throw new Error(`id "${id}" is reserved by a built-in prompt`)
-    if (this.storedOnly(id)) throw new Error("a prompt with this id already exists")
-    return this.createAt(id, name, content)
-  }
-
-  private async createAt(id: string, name: string, content: string): Promise<SystemPromptEntry> {
-    const entry: SystemPromptEntry = { id, name: name.trim(), content, createdAt: Date.now(), updatedAt: Date.now() }
-    this.prompts.push(entry)
-    await this.persist()
-    return entry
-  }
-
-  async rename(id: string, name: string): Promise<void> {
-    const entry = this.storedOnly(id)
-    if (!entry) return
-    entry.name = name.trim()
-    entry.updatedAt = Date.now()
-    await this.persist()
-  }
-
-  async setContent(id: string, content: string): Promise<void> {
-    const entry = this.storedOnly(id)
-    if (!entry) return
-    entry.content = content
-    entry.updatedAt = Date.now()
-    await this.persist()
-  }
-
-  async remove(id: string): Promise<void> {
-    const idx = this.prompts.findIndex((p) => p.id === id)
-    if (idx === -1) return
-    this.prompts.splice(idx, 1)
-    await this.persist()
+  async setValue(value: string): Promise<void> {
+    this.value = value
+    await atomicWriteText(this.path(), JSON.stringify({ kind: "v1/system_prompt", spec: { value } }, null, 2))
   }
 }
 

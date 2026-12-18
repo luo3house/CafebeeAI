@@ -11,6 +11,7 @@ import { uuid32 } from "./uuid"
 import { lazyInit } from "./lazy"
 import { removeUiState } from "./ui-state"
 import { stringifyAsyncSafe } from "./async-json"
+import { loadLastUsedAgentModeId } from "./agent-modes"
 
 export type MessagePartText = { type: "text"; text: string }
 export type MessagePartAttachment = { type: "attachment"; name: string; content: string; truncated?: boolean }
@@ -19,8 +20,8 @@ export type ToolCallKind =
   | "read_file"
   | "write_file"
   | "list_files"
-  | "show_form"
   | "search_files"
+  | "git_diff"
   | "edit_file"
   | "delete_file"
   | "download_file"
@@ -44,7 +45,12 @@ export interface RunnerRef {
 export type MessagePartToolCall = {
   type: "tool_call"
   id: string
-  name: ToolCallKind
+  /**
+   * Tool name. Known tools are the `ToolCallKind` values, but history may carry retired names (e.g. the removed
+   * show_form) or foreign ones from imported files - those render as the generic read-only unknown card, so the
+   * field stays a plain string and `NAME_LABEL` falls back to the raw name.
+   */
+  name: string
   args: Record<string, unknown>
   result?: string
   status?: "running" | "ok" | "error" | "rejected"
@@ -67,12 +73,17 @@ export interface Conversation {
   id: string
   title: string
   /**
-   * Conversation-level System Prompt binding: id of an entry in the global registry (`core/system-prompts.ts`).
-   * Absent - or an id whose entry has been deleted - falls back to the built-in Default prompt at send time
-   * (lazy, nothing rewritten on delete; rule 35). The legacy inline `systemPrompt` string field was dropped on
-   * 2026-11-23 (clean break: old files may still carry it, nothing reads it anymore).
+   * LEGACY, IGNORED (rule 35 single-prompt rewrite, 2026-11-28): the per-conversation registry binding died with
+   * the registry - one app-level System Prompt now serves every conversation (`core/system-prompts.ts`). Old files
+   * may still carry this field or the older inline `systemPrompt` string; nothing reads either anymore.
    */
   systemPromptId?: string
+  /**
+   * Agent mode binding (sticky session-level, like providerId/model): id of a mode in the global registry
+   * (`core/agent-modes.ts`). Absent - or an id whose mode was deleted - resolves lazily to the built-in Read
+   * at gate time. New conversations start from the app's last-used mode (CacheDir cache).
+   */
+  agentModeId?: string
   /** Conversation auto-summarization time (ISO string). Empty/null for new conversations; when the first Q&A round finishes and it is empty, stamp the current time and trigger summarization (one-shot, no retry regardless of outcome) */
   summaryAt?: string | null
   /** Session-level model binding (sticky): written by the pre-send picker / modelBar toggle; falls back to project preference prefer_provider when absent */
@@ -116,7 +127,7 @@ function chatFilePath(projectId: string, convId: string): string {
 
 /** Disk-read fallback: files from history/abnormal writes may contain parts with text null/undefined (missing fields in JSON); normalize them to strings;
  * also repair cold-start residue: turns left unfinished when the app was killed — finalize streaming messages as stopped ("Interrupted by user"),
- * give unfinished tool parts (status running/absent with no result) an error (show_form gets form_aborted, the rest get aborted) —
+ * give unfinished tool parts (status running/absent with no result) an error (aborted) —
  * so subsequent rounds get legal toWireMessages and the model is informed; repairs must be persisted. */
 function sanitizeMessages(messages: ChatMessage[]): { messages: ChatMessage[]; fixed: boolean } {
   let fixed = false
@@ -139,10 +150,7 @@ function sanitizeMessages(messages: ChatMessage[]): { messages: ChatMessage[]; f
         const hasOutcome = raw.result !== undefined || typeof raw.error === "string"
         if (!hasOutcome && (status === "running" || status === undefined)) {
           raw.status = "error"
-          raw.error =
-            raw.name === "show_form"
-              ? "form_aborted: The form was not completed because the app restarted."
-              : "aborted: The tool did not complete because the app restarted."
+          raw.error = "aborted: The tool did not complete because the app restarted."
           fixed = true
         }
       }
@@ -213,9 +221,12 @@ class ChatStore {
   }
 
   async create(projectId: string, opts?: { title?: string }): Promise<Conversation> {
+    // New conversations start from the app's last-used agent mode (CacheDir cache; missing = Read at gate time)
+    const lastModeId = await loadLastUsedAgentModeId().catch(() => null)
     const conversation: Conversation = {
       id: uuid32(),
       title: opts?.title?.trim() || "",
+      ...(lastModeId ? { agentModeId: lastModeId } : {}),
       createdAt: Date.now(),
       updatedAt: Date.now(),
     }

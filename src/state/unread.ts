@@ -2,7 +2,7 @@
  * Sidebar unread aggregate (rule 18 sidebar bell): projectId -> the conversation the sidebar bell opens.
  * "Unread" = the conversation's last assistant reply is TERMINAL (done/error/stopped; a streaming tail is not
  * an unread reply yet - matching the "reply complete" notification semantics) and its id is not the read
- * marker (lastReadId, core/ui-state). Pending write confirmations / forms are NOT unread here: they already
+ * marker (lastReadId, core/ui-state). Pending tool approvals are NOT unread here: they already
  * carry their own notifications + Conversations badges.
  * Snapshot semantics: recomputed fire-and-forget whenever the drawer opens (Sidebar effect) - a snapshot,
  * never a resident disk watcher. Cheap: one kChatStore().list() + one loadProjectUiStates() per project

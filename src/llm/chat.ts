@@ -13,8 +13,9 @@
  */
 import type { LLMProvider } from "../core/providers"
 import { kProviderRegistry } from "../core/providers"
-import { kSystemPromptStore, ASK_SYSTEM_PROMPT } from "../core/system-prompts"
+import { kSystemPromptStore, DEFAULT_PROMPT_VALUE, substituteVars } from "../core/system-prompts"
 import { kSkillStore, expandSkillsAtSend } from "../core/skills"
+import { kAgentModeStore } from "../core/agent-modes"
 import { loadConfig } from "../core/config"
 import { setProjectPreference, projectRoot } from "../core/projects"
 import { joinPath, readText, statOf } from "../core/fs"
@@ -42,7 +43,6 @@ import {
   type SessionEntry,
 } from "../state/chat"
 import { openModelPicker } from "../state/modelpicker"
-import { cancelFormsFor, hasPendingFormFor } from "../state/formflow"
 import { cancelWriteConfirmationsFor, hasPendingWriteFor } from "../state/toolflow"
 import { notifyTurnFinished } from "../state/notifications"
 import { settings, effectiveNudgeText } from "../state/settings"
@@ -55,10 +55,10 @@ const MAX_NUDGES = 2
 /**
  * System prompt / tool descriptions / tool-result text sent to the model are always en-US;
  * user-facing UI copy (error records, buttons, Snackbar) is en-US everywhere as well.
- * The fallback text now lives in `core/system-prompts.ts` as `ASK_SYSTEM_PROMPT` (single source): it is the
- * built-in "Ask" entry's content (rule 35) - used when the conversation has no `systemPromptId` or the entry is gone.
+ * The system prompt is the app-level single prompt (`core/system-prompts.ts`, rule 35 single-prompt rewrite) -
+ * one global value for every conversation; its `{{current_time}}` placeholder is substituted at wire build.
  */
-const DEFAULT_SYSTEM_PROMPT = ASK_SYSTEM_PROMPT
+const DEFAULT_SYSTEM_PROMPT = DEFAULT_PROMPT_VALUE
 
 /**
  * Project AGENTS.md auto-injection (rule 37): when `<projectRoot>/AGENTS.md` exists and is smaller than 1 MB,
@@ -235,13 +235,13 @@ function isBound(entry: SessionEntry): boolean {
   return sessionKey(entry.projectId, entry.convId) === boundKey()
 }
 
-/** Whether this conversation is waiting on a human (pending card confirmation / pending form) — used by the input-bar gate and the preempt decision */
+/** Whether this conversation is waiting on a human (pending card confirmation) — used by the input-bar gate and the preempt decision */
 export function hasHumanWait(projectId: string, convId: string): boolean {
-  return hasPendingFormFor(projectId, convId) || hasPendingWriteFor(projectId, convId)
+  return hasPendingWriteFor(projectId, convId)
 }
 
 /**
- * Preempt: the user sends a message while a turn waits on a human = cancel all pending forms/write confirmations of this conversation + abort its
+ * Preempt: the user sends a message while a turn waits on a human = cancel all pending tool approvals of this conversation + abort its
  * current turn (wrapping up with stop semantics; unfinished tool parts get the user_cancelled text); the new message then forms an independent turn.
  * Returning false means the current turn is not in the "waiting on a human" state (network-streaming) or the old turn has not wrapped up; abandon this send.
  */
@@ -250,7 +250,6 @@ async function abandonWaitingTurn(entry: SessionEntry): Promise<boolean> {
   entry.stopped = true
   const handle = turnHandle(entry.projectId, entry.convId)
   handle.abort?.abort()
-  cancelFormsFor(entry.projectId, entry.convId)
   cancelWriteConfirmationsFor(entry.projectId, entry.convId)
   const start = Date.now()
   while (entry.streaming && Date.now() - start < 5000) {
@@ -265,7 +264,6 @@ export function stopStreaming(projectId: string, convId: string) {
   if (!entry?.streaming) return
   entry.stopped = true
   turnHandle(projectId, convId).abort?.abort()
-  cancelFormsFor(projectId, convId)
   cancelWriteConfirmationsFor(projectId, convId)
 }
 
@@ -456,7 +454,7 @@ export async function runAssistantTurn(
     }
     return part
   }
-  /** Stop/preempt wrap-up: stamp still-running tool parts with the interrupted text (later turns' toWireMessages need legal tool results); this conversation's leftover write confirmations are cleared as well */
+  /** Stop/preempt wrap-up: stamp still-running tool parts with the interrupted text (later turns' toWireMessages need legal tool results); this conversation's leftover tool approvals are cleared as well */
   const markInterruptedTools = () => {
     cancelWriteConfirmationsFor(projectId, convId)
     for (const part of toolParts.values()) {
@@ -489,7 +487,7 @@ export async function runAssistantTurn(
     const wire: WireMessage[] = [
       // AGENTS.md injection sits before the system prompt - network layer only, never part of opts.messages/history
       ...(agentsMd ? [projectAgentsWireMessage(agentsMd)] : []),
-      { role: "system", content: system?.trim() ? system : DEFAULT_SYSTEM_PROMPT },
+      { role: "system", content: substituteVars(system?.trim() ? system : DEFAULT_SYSTEM_PROMPT) },
       ...toWireMessages(opts.messages),
     ]
     let nudgesUsed = 0
@@ -611,7 +609,13 @@ export async function runAssistantTurn(
         } else {
           try {
             const raced = await withAbortRace(
-              def.execute(part.args, { toolCallId: call.id, projectId, convId, signal: abort.signal }),
+              def.execute(part.args, {
+                toolCallId: call.id,
+                projectId,
+                convId,
+                agentModeId: kAgentModeStore().effectiveId(entry.conversation.agentModeId),
+                signal: abort.signal,
+              }),
               abort.signal
             )
             if (raced === "aborted") {
@@ -722,13 +726,12 @@ export interface PendingAttachment {
 }
 
 /**
- * Resolve the conversation-level system prompt (rule 35): the registry entry referenced by `systemPromptId`;
- * absent or a deleted id returns undefined, and `runAssistantTurn` falls back to DEFAULT_SYSTEM_PROMPT.
- * Fallback is lazy at read time - deleting a prompt never rewrites conversations.
+ * Resolve the app-level system prompt (rule 35 single-prompt rewrite): the one global value shared by every
+ * conversation. `Conversation.systemPromptId` is legacy and ignored; `{{current_time}}` is substituted at
+ * wire build (see runAssistantTurn), never here - the stored text keeps the literal placeholder.
  */
-function conversationSystemPrompt(conversation: { systemPromptId?: string }): string | undefined {
-  if (!conversation.systemPromptId) return undefined
-  return kSystemPromptStore().get(conversation.systemPromptId)?.content ?? undefined
+function conversationSystemPrompt(_conversation: { systemPromptId?: string }): string {
+  return kSystemPromptStore().effectiveValue()
 }
 
 /** Send a user message (attachment content already read by the caller); only touches the given conversation, other parallel WIP conversations are unaffected */

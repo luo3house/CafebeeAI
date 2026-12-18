@@ -2,9 +2,10 @@
  * App runtime preferences: theme mode + global default reasoning display mode + tool auto-approval + app-wide
  * font scale. Persisted (changed 2026-11-24, rule 31): hydrate `<appRoot>/app-settings.json` during kApp
  * bootstrap (loadAppSettingsSpec in core/app-settings.ts) and write the full snapshot back on every setter.
- * The old "in-memory only, reset to off on cold start" convention is retired — notably autoApproveWrites now
- * survives restarts (the one-time ConfirmDialog before ENABLE stays, rule 4); an `auto_approve_writes: true`
- * arriving via transfer applies directly (choosing to import IS the user's confirmation).
+ * The old "in-memory only, reset to off on cold start" convention is retired (rule 31 flip). The former
+ * `auto_approve_writes` key was removed with the Agent Mode rollout (2026-11-28) - per-tool approval now lives
+ * in `core/agent-modes.ts` - and `runner_enabled` died with the runner switch (runner tools are always offered);
+ * old backup documents carrying either key are ignored (unknown keys are stripped by the zod parse).
  * Theme: system (follow the OS: dark→dark / light→newsprint) | newsprint (warm off-white, the default) | light | dark.
  * Font scale: 1 = the built-in sizes (default); applied through the derived theme (see app.ui.theme.ts).
  */
@@ -34,11 +35,8 @@ export function effectiveNudgeText(): string {
 export const settings = proxy<{
   themeMode: ThemeMode
   reasoningMode: ReasoningMode
-  autoApproveWrites: boolean
   fontScale: number
   completionNotifications: boolean
-  /** Rule 40: gates the remote-runner tools. Off = no runner tools are offered to the model. */
-  runnerEnabled: boolean
   /** Rule 41 (experimental): auto-send a follow-up prompt when the model returns no visible text right after tool results. */
   experimentalAutoNudge: boolean
   /** Rule 41: the follow-up prompt text (wire-layer only, never history); blank = DEFAULT_NUDGE_TEXT above. */
@@ -46,10 +44,8 @@ export const settings = proxy<{
 }>({
   themeMode: "newsprint",
   reasoningMode: "min",
-  autoApproveWrites: false,
   fontScale: 1,
   completionNotifications: false,
-  runnerEnabled: false,
   experimentalAutoNudge: false,
   experimentalNudgeText: "",
 })
@@ -63,9 +59,7 @@ export function appSettingsSnapshot(): AppSettingsSpec {
     theme_mode: settings.themeMode,
     reasoning_mode: settings.reasoningMode,
     font_scale: settings.fontScale,
-    auto_approve_writes: settings.autoApproveWrites,
     completion_notifications: settings.completionNotifications,
-    runner_enabled: settings.runnerEnabled,
     experimental_auto_nudge: settings.experimentalAutoNudge,
     experimental_nudge_text: settings.experimentalNudgeText,
   }
@@ -87,9 +81,7 @@ export async function hydrateAppSettings(): Promise<void> {
     if (spec.theme_mode !== undefined) settings.themeMode = spec.theme_mode
     if (spec.reasoning_mode !== undefined) settings.reasoningMode = spec.reasoning_mode
     if (spec.font_scale !== undefined) settings.fontScale = spec.font_scale
-    if (spec.auto_approve_writes !== undefined) settings.autoApproveWrites = spec.auto_approve_writes
     if (spec.completion_notifications !== undefined) settings.completionNotifications = spec.completion_notifications
-    if (spec.runner_enabled !== undefined) settings.runnerEnabled = spec.runner_enabled
     if (spec.experimental_auto_nudge !== undefined) settings.experimentalAutoNudge = spec.experimental_auto_nudge
     if (spec.experimental_nudge_text !== undefined) settings.experimentalNudgeText = spec.experimental_nudge_text
   }
@@ -102,15 +94,12 @@ export async function hydrateAppSettings(): Promise<void> {
  * schema gating already happened in the transfer module. `completion_notifications` is NEVER applied here:
  * enabling it requires the interactive opt-in (confirm dialog + POST_NOTIFICATIONS ask, background-notifications.screen),
  * so a backup value (either state) is ignored and the local toggle keeps its own state.
- * `runner_enabled` is skipped for the same reason (rule 40): turning it on is the user's explicit acceptance of
- * "project files leave this device and arbitrary commands run on a remote machine", which must be a local act.
  * The experimental_nudge keys (rule 41) apply directly - a prompt tweak has no permission/security semantics.
  */
 export function applyImportedAppSettings(spec: AppSettingsSpec): void {
   if (spec.theme_mode !== undefined) setThemeMode(spec.theme_mode)
   if (spec.reasoning_mode !== undefined) setReasoningMode(spec.reasoning_mode)
   if (spec.font_scale !== undefined) setFontScale(spec.font_scale)
-  if (spec.auto_approve_writes !== undefined) setAutoApproveWrites(spec.auto_approve_writes)
   if (spec.experimental_auto_nudge !== undefined) setExperimentalAutoNudge(spec.experimental_auto_nudge)
   if (spec.experimental_nudge_text !== undefined) setExperimentalNudgeText(spec.experimental_nudge_text)
 }
@@ -125,11 +114,6 @@ export function setReasoningMode(mode: ReasoningMode) {
   persistSettings()
 }
 
-export function setAutoApproveWrites(enabled: boolean) {
-  settings.autoApproveWrites = enabled
-  persistSettings()
-}
-
 export function setFontScale(scale: number) {
   settings.fontScale = scale
   persistSettings()
@@ -137,11 +121,6 @@ export function setFontScale(scale: number) {
 
 export function setCompletionNotifications(enabled: boolean) {
   settings.completionNotifications = enabled
-  persistSettings()
-}
-
-export function setRunnerEnabled(enabled: boolean) {
-  settings.runnerEnabled = enabled
   persistSettings()
 }
 

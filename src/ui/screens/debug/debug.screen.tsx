@@ -7,8 +7,6 @@
  * (debugDownloadPending for the [Reject][Open][Approve] hub form; Open still shows the real "Open external URL" confirm dialog and links out,
  * and the body tap routes to the real ToolDetail screen (with the pending approval note) - display-safe; progress rides debugDownloadProgress,
  * total-less variant included; Done carries the size indicator).
- * The form card has no debug override - its pending hub form
- * only appears with a real formflow session; the demo covers the queued/Done/Rejected/Cancelled terminal states.
  * The "Snackbar toast" row fires the real global Snackbar (raised 10% of screen height, 85% opacity) via showToast.
  */
 import React from "react"
@@ -49,10 +47,6 @@ This is example content for the write_file pending-confirmation card preview.
 - List item 2
 
 const answer = 42`
-
-const DEMO_FORM_HTML = `<form><label>City <input name="city" /></label><button>Submit</button></form>`
-
-const DEMO_FORM_PATH = "forms/survey.html"
 
 const DEMO_DOWNLOAD_URL = "https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
 const DEMO_DOWNLOAD_PATH = "vendor/bootstrap.min.css"
@@ -107,6 +101,41 @@ const TOOL_CARD_DEMOS: ToolCardDemo[] = [
     },
   },
   {
+    key: "git-diff-ok",
+    title: "Git diff done",
+    part: {
+      type: "tool_call", id: "dbg_gitdiff_ok", name: "git_diff", status: "ok",
+      args: { path: "." },
+      result: "4 changed: src/app.ts M, README.md M (staged), notes.txt U, docs/ U",
+    },
+  },
+  {
+    key: "git-diff-clean",
+    title: "Git diff none",
+    part: {
+      type: "tool_call", id: "dbg_gitdiff_clean", name: "git_diff", status: "ok",
+      args: { path: "." },
+      result: "Working tree clean on main (nothing to commit)",
+    },
+  },
+  {
+    key: "git-diff-norepo",
+    title: "Git diff no repo",
+    part: {
+      type: "tool_call", id: "dbg_gitdiff_norepo", name: "git_diff", status: "error",
+      args: { path: "." }, error: "This project is not a git repository.",
+    },
+  },
+  {
+    key: "git-diff-truncated",
+    title: "Git diff truncated",
+    part: {
+      type: "tool_call", id: "dbg_gitdiff_trunc", name: "git_diff", status: "ok",
+      args: { path: "node_modules" },
+      result: "500 of 1284 entries listed (truncated): node_modules/a/index.js U, node_modules/b/lib.js U, ...",
+    },
+  },
+  {
     key: "write-pending",
     title: "Write file pending",
     part: {
@@ -157,7 +186,7 @@ const TOOL_CARD_DEMOS: ToolCardDemo[] = [
     title: "Write file rejected",
     part: {
       type: "tool_call", id: "dbg_write_rej", name: "write_file", status: "rejected",
-      args: { path: "demo/sample.txt" }, error: "The user rejected this write request",
+      args: { path: "demo/sample.txt" }, error: "The user rejected this request",
     },
   },
   {
@@ -208,7 +237,7 @@ const TOOL_CARD_DEMOS: ToolCardDemo[] = [
     title: "Delete file rejected",
     part: {
       type: "tool_call", id: "dbg_del_rej", name: "delete_file", status: "rejected",
-      args: { path: "demo/sample.txt" }, error: "The user rejected this delete request",
+      args: { path: "demo/sample.txt" }, error: "The user rejected this request",
     },
   },
   {
@@ -269,7 +298,7 @@ const TOOL_CARD_DEMOS: ToolCardDemo[] = [
     title: "Download file rejected",
     part: {
       type: "tool_call", id: "dbg_dl_rej", name: "download_file", status: "rejected",
-      args: { url: DEMO_DOWNLOAD_URL, path: DEMO_DOWNLOAD_PATH }, error: "The user rejected this download request",
+      args: { url: DEMO_DOWNLOAD_URL, path: DEMO_DOWNLOAD_PATH }, error: "The user rejected this request",
     },
   },
   {
@@ -278,35 +307,6 @@ const TOOL_CARD_DEMOS: ToolCardDemo[] = [
     part: {
       type: "tool_call", id: "dbg_dl_cancel", name: "download_file", status: "error",
       args: { url: DEMO_DOWNLOAD_URL, path: DEMO_DOWNLOAD_PATH }, error: "user_cancelled: The user has interrupted this operation.",
-    },
-  },
-  {
-    key: "form-queued",
-    title: "Form running",
-    part: { type: "tool_call", id: "dbg_form_queue", name: "show_form", status: "running", args: { html_path: DEMO_FORM_PATH } },
-  },
-  {
-    key: "form-ok",
-    title: "Form done",
-    part: {
-      type: "tool_call", id: "dbg_form_ok", name: "show_form", status: "ok", args: { html: DEMO_FORM_HTML },
-      result: '{"fields":{"name":"Lin","city":"Hangzhou"},"submitter":"user"}',
-    },
-  },
-  {
-    key: "form-rejected",
-    title: "Form rejected",
-    part: {
-      type: "tool_call", id: "dbg_form_rej", name: "show_form", status: "rejected",
-      args: { html_path: DEMO_FORM_PATH }, error: "user_rejected: The user declined to fill out the form.",
-    },
-  },
-  {
-    key: "form-cancelled",
-    title: "Form cancelled",
-    part: {
-      type: "tool_call", id: "dbg_form_cancel", name: "show_form", status: "error",
-      args: {}, error: "user_cancelled: The user has interrupted this operation.",
     },
   },
 ]
