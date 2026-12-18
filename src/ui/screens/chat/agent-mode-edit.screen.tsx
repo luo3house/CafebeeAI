@@ -12,6 +12,12 @@
  * The NAME is not edited here: create arrives with a name from the picker's name dialog (`route.params.name`)
  * and rename lives in the picker's row menu, so this page has exactly one job (the 13 permissions) and one
  * writer (the header save icon). Back = discard the edits, no second confirmation.
+ *
+ * BUILT-INS ARE VIEW-ONLY (2026-11-29): the same page opens for a built-in mode (picker menu -> "View
+ * permissions"), but there is nothing to write - the segments are inert (`disabled`, no press feedback, no
+ * state change), the header carries no save icon, and a note line points at Duplicate as the way to get an
+ * editable copy. `readOnly` is derived from the mode itself (`builtin`), never from a route flag, so a
+ * built-in can never reach `setTools` (`setTools` also refuses unknown ids, i.e. every built-in).
  */
 import React, { useCallback, useEffect, useState } from "react"
 import { ScrollView, StyleSheet, Text, View } from "react-native"
@@ -32,7 +38,7 @@ import { showToast } from "../../../state/toast"
 import { AppPressable } from "../../components/app-pressable"
 
 export interface AgentModeEditParams {
-  /** Present = editing an existing custom mode; absent = creating one (its name comes from the picker dialog) */
+  /** Present = an existing mode (custom = editable, built-in = view-only); absent = creating a custom mode */
   modeId?: string
   /** Create flow only: the name confirmed in the picker's name dialog */
   name?: string
@@ -54,6 +60,8 @@ export function AgentModeEditScreen({ navigation, route }: { navigation: any; ro
   const insets = useSafeAreaInsets()
   const modeId = route.params?.modeId
   const editing = modeId ? kAgentModeStore().get(modeId) : undefined
+  /** Built-in modes are a fixed policy: this page shows them, it never edits them. */
+  const readOnly = !!editing?.builtin
 
   const [tools, setTools] = useState<AgentModeTools>(() => {
     if (editing) return { ...editing.tools }
@@ -63,6 +71,7 @@ export function AgentModeEditScreen({ navigation, route }: { navigation: any; ro
   const [saving, setSaving] = useState(false)
 
   const setPermission = (tool: string, value: AgentModePermission) => {
+    if (readOnly) return
     setTools((prev) => ({ ...prev, [tool]: value }))
   }
 
@@ -91,15 +100,21 @@ export function AgentModeEditScreen({ navigation, route }: { navigation: any; ro
   useEffect(() => {
     navigation.setOptions({
       title: headerTitle,
-      headerRight: () => <IconButton icon="content-save" size={22} disabled={saving} onPress={() => void doSave()} />,
+      // No save icon for a built-in: there is nothing it could write (and no writer below either).
+      headerRight: readOnly ? undefined : () => <IconButton icon="content-save" size={22} disabled={saving} onPress={() => void doSave()} />,
     })
-  }, [navigation, headerTitle, saving, doSave])
+  }, [navigation, headerTitle, saving, doSave, readOnly])
 
   // Group header appears before the first row of each class (read -> write -> runner), rows stay flat
   let lastClass = ""
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}>
+      {readOnly ? (
+        <Text style={[styles.readOnlyNote, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 12) }]}>
+          Built-in mode: these permissions are fixed. Duplicate it (row menu in the mode list) to get an editable copy.
+        </Text>
+      ) : null}
       {ALL_TOOLS.map((tool) => {
         const cls = toolClass(tool) ?? "read"
         const showHeader = cls !== lastClass
@@ -131,13 +146,15 @@ export function AgentModeEditScreen({ navigation, route }: { navigation: any; ro
                       key={opt.value}
                       accessibilityRole="button"
                       accessibilityLabel={`${opt.label}: ${tool}`}
-                      accessibilityState={{ selected: active }}
+                      accessibilityState={{ selected: active, disabled: readOnly }}
                       style={[
                         styles.seg,
                         i > 0 && { borderLeftWidth: 1, borderLeftColor: theme.colors.outlineVariant },
                         active && { backgroundColor: theme.colors.secondaryContainer },
                       ]}
                       pressedStyle={styles.segPressed}
+                      disabled={readOnly}
+                      disabledStyle={styles.segDisabled}
                       onPress={() => setPermission(tool, opt.value)}
                     >
                       <View style={styles.segInner}>
@@ -161,6 +178,10 @@ export function AgentModeEditScreen({ navigation, route }: { navigation: any; ro
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
+  readOnlyNote: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+  },
   classHeader: {
     paddingHorizontal: 16,
     paddingTop: 14,
@@ -188,6 +209,7 @@ const styles = StyleSheet.create({
   },
   seg: { width: 34 },
   segPressed: { opacity: 0.6 },
+  segDisabled: { opacity: 1 },
   segInner: {
     height: 30,
     alignItems: "center",

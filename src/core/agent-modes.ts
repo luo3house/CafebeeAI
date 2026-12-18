@@ -20,10 +20,13 @@
  * (list_runners is RUNNER-class on purpose: probing hosts is an outbound request, so it stays conservative.)
  *
  * Five built-in modes (read-only, never exported, stable reserved ids = all-zero uuids with an
- * incrementing tail) in fixed list order. A built-in is a FIXED POLICY, never an interactive prompt: anything
- * its allow-list does not cover is `deny`, not `ask` (changed 2026-11-28 - a built-in that asks the human is
- * just a slower way to say "not decided"). `ask` is therefore reachable only through a CUSTOM mode.
- *   Untrusted (0001): everything denies                     (identical in effect to Disabled)
+ * incrementing tail) in fixed list order. A built-in is a FIXED POLICY with no editable map: the whole
+ * allow-list is baked in, anything it does not cover is `deny` (changed 2026-11-28 - a built-in that asks the
+ * human is just a slower way to say "not decided"). The ONE exception is Untrusted, which asks about every
+ * single call (`ask` 13): "I do not trust this conversation, make the human approve each step" is a policy,
+ * not a hole. Editing a built-in is impossible (view-only, 2026-11-29) - `View permissions` opens the editor
+ * locked, and Duplicate is the path to a changeable copy.
+ *   Untrusted (0001): everything ASKS                    (every call pauses on the approval card)
  *   Read      (0002): READ approve, WRITE + RUNNER deny      (the DEFAULT for new sessions)
  *   Edit      (0003): READ + WRITE approve, RUNNER deny
  *   All       (0004): everything approves
@@ -128,7 +131,8 @@ export interface AgentMode {
 
 /**
  * Build a full map for a built-in: listed tools `approve`, every other tool `deny`.
- * Never `ask` - a built-in has no interactive branch (see the mode list above).
+ * A built-in's non-listed tools are terminal `deny` (see the mode list above); only Untrusted uses
+ * `askAllMap` instead of this.
  */
 function toolsMap(approve: readonly string[]): AgentModeTools {
   const out: AgentModeTools = {}
@@ -136,10 +140,20 @@ function toolsMap(approve: readonly string[]): AgentModeTools {
   return out
 }
 
+/**
+ * Full map where EVERY tool asks (`ask` 13) - the Untrusted built-in: nothing runs unattended, nothing is
+ * refused outright either, so the human decides call by call.
+ */
+function askAllMap(): AgentModeTools {
+  const out: AgentModeTools = {}
+  for (const name of ALL_TOOLS) out[name] = "ask"
+  return out
+}
+
 /** Fresh objects per call - built-ins must never be mutated through the store's update paths. */
 function builtinModes(): AgentMode[] {
   return [
-    { id: BUILTIN_UNTRUSTED_ID, name: "Untrusted", tools: toolsMap([]), builtin: true },
+    { id: BUILTIN_UNTRUSTED_ID, name: "Untrusted", tools: askAllMap(), builtin: true },
     { id: BUILTIN_READ_ID, name: "Read", tools: toolsMap(READ_TOOLS), builtin: true },
     { id: BUILTIN_EDIT_ID, name: "Edit", tools: toolsMap([...READ_TOOLS, ...WRITE_TOOLS]), builtin: true },
     { id: BUILTIN_ALL_ID, name: "All", tools: toolsMap(ALL_TOOLS), builtin: true },
@@ -257,16 +271,18 @@ class AgentModeStore {
     return entry
   }
 
-  /** Rename a custom row (built-ins are immutable). */
+  /** Rename a custom row (built-ins are immutable: their ids never exist in `this.modes`, so this returns). */
   async rename(id: string, name: string): Promise<void> {
+    if (isBuiltinAgentModeId(id)) return
     const entry = this.modes.find((m) => m.id === id)
     if (!entry) return
     entry.name = name.trim()
     await this.persist()
   }
 
-  /** Replace a custom row's permission map (built-ins are immutable). */
+  /** Replace a custom row's permission map (built-ins are a fixed policy: same guard as `rename`). */
   async setTools(id: string, tools: AgentModeTools): Promise<void> {
+    if (isBuiltinAgentModeId(id)) return
     const entry = this.modes.find((m) => m.id === id)
     if (!entry) return
     entry.tools = normalizeTools(tools)

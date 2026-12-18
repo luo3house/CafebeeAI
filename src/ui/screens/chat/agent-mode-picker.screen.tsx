@@ -14,11 +14,12 @@
  * Subtitle = permission counts (`approve 5 · ask 8`, zero counts omitted) because permission is tri-state
  * (deny / ask / approve, core/agent-modes.ts) and a letter summary lost its meaning.
  * Rows: built-ins pinned first (Untrusted/Read/Edit/All/Disabled - immutable), then custom modes localeCompare.
- * Row menu (dots-horizontal): Edit permissions / Rename / Duplicate / Delete (custom rows) and Duplicate only
- * (built-ins, which cannot be modified). Rename + Duplicate + create all go through the same AppDialog name
- * prompt (local state + useModalInputFocus + validateAgentModeName; an invalid or duplicate name keeps the
- * dialog open with a problem notice). Header [+] -> name dialog -> the Edit page, which starts from the
- * CURRENT mode's permissions as the template (that is also the "copy a built-in" path).
+ * Row menu (dots-horizontal): View permissions (READ-ONLY for built-ins, which are a fixed policy - the page
+ * opens with no save icon and inert segments) / Edit permissions / Rename / Duplicate / Delete (custom rows;
+ * built-ins keep View permissions + Duplicate only). Rename + Duplicate + create all go through the same
+ * AppDialog name prompt (local state + useModalInputFocus + validateAgentModeName; an invalid or duplicate
+ * name keeps the dialog open with a problem notice). Header [+] -> name dialog -> the Edit page, which starts
+ * from the CURRENT mode's permissions as the template (that is also the "copy a built-in" path).
  * Header also carries the rule-38 transfer icons (export-variant / file-import) for `v1/agentmode`.
  */
 import React, { useCallback, useState } from "react"
@@ -268,16 +269,14 @@ export function AgentModePickerScreen({ navigation, route }: { navigation: any; 
                       onDismiss={() => setMenuFor(null)}
                       anchor={<IconButton icon="dots-horizontal" size={20} onPress={() => setMenuFor(item.id)} />}
                     >
-                      {!item.builtin ? (
-                        <Menu.Item
-                          title="Edit permissions"
-                          leadingIcon="tune-variant"
-                          onPress={() => {
-                            setMenuFor(null)
-                            navigation.navigate("AgentModeEdit", { modeId: item.id })
-                          }}
-                        />
-                      ) : null}
+                      <Menu.Item
+                        title={item.builtin ? "View permissions" : "Edit permissions"}
+                        leadingIcon={item.builtin ? "eye-outline" : "tune-variant"}
+                        onPress={() => {
+                          setMenuFor(null)
+                          navigation.navigate("AgentModeEdit", { modeId: item.id })
+                        }}
+                      />
                       {!item.builtin ? (
                         <Menu.Item title="Rename" leadingIcon="rename-box" onPress={() => openRename(item)} />
                       ) : null}

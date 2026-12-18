@@ -62,12 +62,21 @@ export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, mor
     setContentHeight(0)
   }, [draftKey])
   const showStop = streaming && !humanWait
-  // Multi-line detection (content height above one line): the send-side container flips to vertical
-  // and gains an expand button BEFORE (above) the send button; one line = horizontal, send only.
-  const isMultiLine = contentHeight > INPUT_LINE_HEIGHT * 1.5
   const inputFontSize = fs(theme, 15)
   const inputLineHeight = fs(theme, INPUT_LINE_HEIGHT)
   const inputMinHeight = inputLineHeight + 8 * 2
+  // Expand affordance = the field really holds 2+ visual lines: the send-side container flips to vertical and
+  // gains a `fullscreen` expand button BEFORE (above) the send button; one line = horizontal, send only.
+  // The threshold MUST be inputMinHeight (one line + this field's 8/8 vertical padding), never a fraction of
+  // the raw line height: onContentSizeChange reports the whole edit-text box on some RN versions — one line
+  // then measures lineHeight + 16 = inputMinHeight, so the old `INPUT_LINE_HEIGHT * 1.5` (31.5) sat BELOW a
+  // one-line measurement (37) and the icon showed on an empty draft — and only the text layout on others
+  // (two lines = 2 * lineHeight, which also clears inputMinHeight). inputMinHeight is the single value that
+  // falls between "one line" and "two lines" under both interpretations, and it scales with fontScale free.
+  // The non-empty gate is the second half of the fix: after a programmatic clear the reset below drops the
+  // pinned height, Android re-lays the field out and fires one more single-line measurement — that stale
+  // number must never resurrect the icon while the draft is empty (the value effect cannot refire).
+  const isMultiLine = value !== "" && contentHeight > inputMinHeight
 
   return (
     <View style={styles.row}>
