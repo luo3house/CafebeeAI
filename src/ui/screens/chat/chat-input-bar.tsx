@@ -9,10 +9,10 @@
  * flexBasis:0 makes the outer container start from 0 and the EditText stops growing with content, so the field would not gain height on line wrap.
  * The same measurement decides the expand affordance, but NEVER by comparing the raw measurement with a constant:
  * Android's contentSize overshoots by a pixel or two, and every threshold that lands on a line boundary is
- * crossed one line early. The verdict is (a) the height QUANTIZED to the line grid (visualLineCount) against
- * (b) the height of the flipped button column (2 x the measured send-button box), so the send-side column only
- * goes vertical once the field is actually tall enough to host it - otherwise the column would stretch the row
- * on the very keystroke the icon appeared.
+ * crossed one line early. The verdict is the height QUANTIZED to the line grid (visualLineCount) against a
+ * multiple of the measured send-button box (EXPAND_HEIGHT_FACTOR), so the send-side column only goes vertical
+ * once the field is tall enough to sit next to the stacked buttons - otherwise the row (alignItems flex-end)
+ * would be stretched by the column on the very keystroke the icon appeared.
  * Android's onContentSizeChange is unreliable for PROGRAMMATIC value clears (send clears the draft via the controlled `value`):
  * ReactEditText.maybeSetText's empty path runs TextView.setText -> checkForRelayout -> nullLayouts, and the size watcher then
  * measures the stale JS-pinned view height and dedupes it away, so the shrink never reaches JS. Therefore the empty state (and
@@ -45,8 +45,8 @@ type ChatInputBarProps = {
    *  it renders the bound mode's first character centered in a round outline circle. */
   onPickMode: () => void
   modeInitial: string
-  /** Expand editor: opens the full-screen draft editor (only offered once the field is tall enough to host the
-   *  flipped button column, i.e. more than three lines at the default font scale) */
+  /** Expand editor: opens the full-screen draft editor (only offered once the field grew past the measured
+   *  button box x EXPAND_HEIGHT_FACTOR, i.e. the 4th line at the default font scale) */
   onExpand: () => void
   onSend: (text: string) => void
   onStop: () => void
@@ -63,6 +63,14 @@ const INPUT_VPADDING = 8
  * conventional minimum touch target, so this is the floor rather than a magic number.
  */
 const ICON_BUTTON_MIN_BOX = 44
+/**
+ * Expand trigger = the quantized field height must EXCEED (measured button box x this factor).
+ * 1.86 against the typical 44dp box = 81.84dp, which sits between the 3-line (79) and 4-line (100) heights at the
+ * default font scale: three lines stay horizontal, the fourth line shows the icon. Deliberately below the exact
+ * two-button column (2x = 88) so a slightly wider field still earns the affordance; a larger measured box only
+ * pushes the crossover later, never earlier.
+ */
+const EXPAND_HEIGHT_FACTOR = 1.86
 
 /**
  * Resolve how many visual lines the field's content occupies from an onContentSizeChange height.
@@ -107,30 +115,25 @@ export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, mor
   const inputFontSize = fs(theme, 15)
   const inputLineHeight = fs(theme, INPUT_LINE_HEIGHT)
   const inputMinHeight = inputLineHeight + INPUT_VPADDING * 2
-  // Expand affordance = the field is tall enough to host the FLIPPED button column (expand + send/stop stacked).
-  // Two parts, both required:
+  // Expand affordance = the field grew past (button box x EXPAND_HEIGHT_FACTOR). Two parts, both required:
   //   1. QUANTIZE the measurement to the line grid - never compare the raw contentHeight with a constant. Android
   //      overshoots by a pixel or two, so any "height > threshold" fires one line early at every threshold (a
   //      2-line draft measures ~60 against its 58 box); the quantized value only ever takes the exact grid values,
   //      which the slop cannot move.
-  //   2. Compare against 2 x the button box, floored at ICON_BUTTON_MIN_BOX: the flipped column's height is the
-  //      constraint (the row is flex-end, so flipping before the field is that tall would stretch the whole row on
-  //      that keystroke), but the column must also stay a real tap target rather than two bare glyphs.
-  // With the measured box landing at 44dp (column 88) the crossover per font-scale preset looks like this
-  // (L = fs(21), base = L + 16):
-  //   0.9  (L 19): 3 lines 73 < 88 <= 4 lines 92    -> 4th line
-  //   1.0  (L 21): 3 lines 79 < 88 <= 4 lines 100   -> 4th line
-  //   1.1  (L 23): 3 lines 85 < 88 <= 4 lines 108   -> 4th line
-  //   1.25 (L 26): 3 lines 94 >= 88                 -> 3rd line (the taller text is itself enough room)
-  // A larger measured box only delays the flip by a line, which is the safe direction: the icon can never appear
-  // before the column physically fits.
+  //   2. Compare with the MEASURED button box, floored at ICON_BUTTON_MIN_BOX, then the strict `>` decides.
+  // With the measured box landing at 44dp (threshold 81.84) the crossover per font-scale preset is
+  // (L = fs(21), base = L + 16, quantized heights from visualLineCount):
+  //   0.9  (L 19): 3 lines 73 (no), 4 lines 92 (yes)         -> 4th line
+  //   1.0  (L 21): 3 lines 79 (no), 4 lines 100 (yes)        -> 4th line
+  //   1.1  (L 23): 3 lines 85 (yes)                          -> 3rd line
+  //   1.25 (L 26): 3 lines 94 (yes)                          -> 3rd line (taller text, same affordance)
   // The non-empty gate is the third part: after a programmatic clear the reset above drops the pinned height,
   // Android re-lays the field out and fires one more single-line measurement - that stale number must never
   // resurrect the icon while the draft is empty (the value effect cannot refire).
   const contentLines = visualLineCount(contentHeight, inputLineHeight, INPUT_VPADDING)
   const snappedHeight = contentLines > 0 ? Math.min(INPUT_MAX_HEIGHT, inputMinHeight + (contentLines - 1) * inputLineHeight) : 0
-  const buttonColumnHeight = Math.max(sendBoxHeight, ICON_BUTTON_MIN_BOX) * 2
-  const showExpand = value !== "" && snappedHeight >= buttonColumnHeight
+  const expandThreshold = Math.max(sendBoxHeight, ICON_BUTTON_MIN_BOX) * EXPAND_HEIGHT_FACTOR
+  const showExpand = value !== "" && snappedHeight > expandThreshold
 
   return (
     <View style={styles.row}>
