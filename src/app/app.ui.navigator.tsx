@@ -73,8 +73,8 @@ export type RootStackParamList = {
   FilePreview: { name: string; path: string }
   TextEditor: TextEditorParams
   SettingsHome: undefined
-  AgentModePicker: { bindTo?: { projectId: string; convId: string }; currentId: string }
-  AgentModeEdit: { modeId?: string; name?: string; templateTools?: Record<string, string> }
+  AgentModePicker: { bindTo?: { projectId: string; convId: string }; currentId?: string }
+  AgentModeEdit: { modeId?: string; name?: string }
   DraftEditor: undefined
   SettingsBackground: undefined
   SettingsExperimental: undefined

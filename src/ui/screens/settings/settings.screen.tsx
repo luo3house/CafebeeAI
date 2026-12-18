@@ -89,7 +89,7 @@ export function SettingsScreen({ navigation }: { navigation: any }) {
           title="Agent Mode"
           description="Per-tool auto-approval presets and custom modes"
           left={(p) => <List.Icon {...p} icon="shield-check-outline" />}
-          onPress={() => navigation.navigate("AgentModePicker", { currentId: "" })}
+          onPress={() => navigation.navigate("AgentModePicker", {})}
         />
         <Divider />
         <List.Item

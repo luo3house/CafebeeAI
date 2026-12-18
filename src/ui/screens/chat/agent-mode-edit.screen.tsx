@@ -42,8 +42,6 @@ export interface AgentModeEditParams {
   modeId?: string
   /** Create flow only: the name confirmed in the picker's name dialog */
   name?: string
-  /** Create flow only: pre-fills the permissions (the current mode's map = "copy this mode") */
-  templateTools?: Record<string, string>
 }
 
 const CLASS_LABEL: Record<string, string> = { read: "Read", write: "Write", runner: "Runner" }
@@ -65,8 +63,8 @@ export function AgentModeEditScreen({ navigation, route }: { navigation: any; ro
 
   const [tools, setTools] = useState<AgentModeTools>(() => {
     if (editing) return { ...editing.tools }
-    // normalizeTools also migrates a legacy boolean template, so the create path is shape-safe
-    return normalizeTools(route.params?.templateTools)
+    // Create = a blank all-ask map (normalizeTools fills all 13 keys with `ask`); there is no template param
+    return normalizeTools(null)
   })
   const [saving, setSaving] = useState(false)
 

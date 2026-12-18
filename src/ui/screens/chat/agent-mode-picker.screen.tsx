@@ -1,12 +1,12 @@
 /**
  * Agent Mode picker + management (the "tool mode" switcher): ONE page serves both entry points.
- * - From the chat input-bar roundel (`bindTo` = { projectId, convId }): the conversation's mode is highlighted,
- *   tapping a row rebinds THIS conversation (sticky write like the model binding; affects only the next
- *   tool calls, never interrupts a running turn), remembers it as the app's last-used mode, shows
+ * - From the chat input-bar roundel (`bindTo` = { projectId, convId }): the conversation's bound mode is
+ *   highlighted, tapping a row rebinds THIS conversation (sticky write like the model binding; affects only
+ *   the next tool calls, never interrupts a running turn), remembers it as the app's last-used mode, shows
  *   "Current mode: <name>" and returns to the chat.
  * - From Settings ("Agent Mode" row, no bindTo): purely a MANAGEMENT page - rows are NOT pressable (no press
- *   feedback, tapping one can never navigate away); only the row menu acts. The highlight still marks the
- *   last-used mode (the new-conversation default), which is a cache, not a setting.
+ *   feedback, tapping one can never navigate away), only the row menu acts, and NO row is highlighted: the
+ *   app's last-used mode is a cache for NEW conversations, not a setting marked here.
  * List form follows the management-page standard (rule 27): FlatList(padding 12) + Card(marginVertical 8) +
  * Card.Title(minHeight 56, one title line + one subtitle line) + List.Icon on the left + the row actions in
  * `cardActions` on the right. Selected row = full card `secondaryContainer` + `onSecondaryContainer` text /
@@ -19,7 +19,7 @@
  * built-ins keep View permissions + Duplicate only). Rename + Duplicate + create all go through the same
  * AppDialog name prompt (local state + useModalInputFocus + validateAgentModeName; an invalid or duplicate
  * name keeps the dialog open with a problem notice). Header [+] -> name dialog -> the Edit page, which starts
- * from the CURRENT mode's permissions as the template (that is also the "copy a built-in" path).
+ * from a blank all-`ask` map; Duplicate is the path to a changeable copy of an existing (or built-in) mode.
  * Header also carries the rule-38 transfer icons (export-variant / file-import) for `v1/agentmode`.
  */
 import React, { useCallback, useState } from "react"
@@ -51,10 +51,10 @@ import { dialogLiftStyle, useKeyboardLift } from "../../use-keyboard-lift"
 import { useModalInputFocus } from "../../use-modal-input-focus"
 
 export interface AgentModePickerParams {
-  /** Present = chat entry: tapping a row rebinds this conversation. Absent = Settings entry: rewrites the default. */
+  /** Present = chat entry: tapping a row rebinds this conversation. Absent = Settings entry: management only. */
   bindTo?: { projectId: string; convId: string }
-  /** Effective mode id currently in force (highlight source) */
-  currentId: string
+  /** Chat entry only: the conversation's effective mode id (the highlight source). Absent = no row is highlighted. */
+  currentId?: string
 }
 
 /** The one name prompt behind create / rename / duplicate. `target` is the row the action came from. */
@@ -93,8 +93,8 @@ export function AgentModePickerScreen({ navigation, route }: { navigation: any; 
 
   const refresh = useCallback(() => {
     setModes(kAgentModeStore().list())
-    if (!route.params?.currentId) setCurrentId(kAgentModeStore().effectiveId(null))
-    // route.params.currentId is fixed per mount (the binding at open time); re-reads only refill the list
+    // route.params.currentId is fixed per mount (the binding at open time) and only the chat entry sends it;
+    // re-reads just refill the list, they never invent a highlight for the management entry
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   useFocusEffect(refresh)
@@ -198,8 +198,9 @@ export function AgentModePickerScreen({ navigation, route }: { navigation: any; 
       }
       const name = nameText.trim()
       setNaming(null)
-      const template = kAgentModeStore().get(currentId) ?? kAgentModeStore().get(kAgentModeStore().effectiveId(null))
-      navigation.navigate("AgentModeEdit", { name, templateTools: template?.tools })
+      // Create starts from a blank all-ask map (the editor normalizes null -> ask everywhere): an implicit
+      // "template from some mode" path would hide which mode seeded it. Copying a mode = the row menu's Duplicate.
+      navigation.navigate("AgentModeEdit", { name })
       return
     }
     const target = state.target
@@ -246,7 +247,8 @@ export function AgentModePickerScreen({ navigation, route }: { navigation: any; 
           <Text style={[styles.empty, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 14) }]}>No agent modes yet</Text>
         }
         renderItem={({ item }) => {
-          const selected = item.id === currentId
+          // Highlight ONLY on the chat entry: the Settings entry is a management list and marks no current mode.
+          const selected = !!bindTo && item.id === currentId
           const summary = permissionSummary(item.tools)
           const selectedText = { color: theme.colors.onSecondaryContainer }
           const card = (

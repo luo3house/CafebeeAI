@@ -39,7 +39,7 @@ type ChatInputBarProps = {
    *  it renders the bound mode's first character centered in a round outline circle. */
   onPickMode: () => void
   modeInitial: string
-  /** Expand editor: opens the full-screen draft editor (only offered while the input is 2+ lines tall) */
+  /** Expand editor: opens the full-screen draft editor (only offered once the field reaches 3 lines) */
   onExpand: () => void
   onSend: (text: string) => void
   onStop: () => void
@@ -47,6 +47,8 @@ type ChatInputBarProps = {
 
 const INPUT_LINE_HEIGHT = 21
 const INPUT_MAX_HEIGHT = 120
+/** The expand affordance appears once the field holds this many visual lines (see the threshold derivation) */
+const EXPAND_MIN_LINES = 3
 
 export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, moreVisible, onToggleMore, onPickMode, modeInitial, onExpand, onSend, onStop }: ChatInputBarProps) {
   const theme = useTheme()
@@ -65,18 +67,21 @@ export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, mor
   const inputFontSize = fs(theme, 15)
   const inputLineHeight = fs(theme, INPUT_LINE_HEIGHT)
   const inputMinHeight = inputLineHeight + 8 * 2
-  // Expand affordance = the field really holds 2+ visual lines: the send-side container flips to vertical and
-  // gains a `fullscreen` expand button BEFORE (above) the send button; one line = horizontal, send only.
-  // The threshold MUST be inputMinHeight (one line + this field's 8/8 vertical padding), never a fraction of
-  // the raw line height: onContentSizeChange reports the whole edit-text box on some RN versions — one line
-  // then measures lineHeight + 16 = inputMinHeight, so the old `INPUT_LINE_HEIGHT * 1.5` (31.5) sat BELOW a
-  // one-line measurement (37) and the icon showed on an empty draft — and only the text layout on others
-  // (two lines = 2 * lineHeight, which also clears inputMinHeight). inputMinHeight is the single value that
-  // falls between "one line" and "two lines" under both interpretations, and it scales with fontScale free.
-  // The non-empty gate is the second half of the fix: after a programmatic clear the reset below drops the
-  // pinned height, Android re-lays the field out and fires one more single-line measurement — that stale
-  // number must never resurrect the icon while the draft is empty (the value effect cannot refire).
-  const isMultiLine = value !== "" && contentHeight > inputMinHeight
+  // Expand affordance = the field really holds 3 visual lines: below that the send-side container stays
+  // horizontal (send only); from EXPAND_MIN_LINES it flips vertical and gains a `fullscreen` expand button
+  // BEFORE (above) the send button.
+  // The threshold has to work under BOTH onContentSizeChange measurement conventions, because RN versions
+  // disagree: some report the whole edit-text box (N lines = N * lineHeight + 16 padding), others only the
+  // text layout (N lines = N * lineHeight). With lineHeight L, one line + padding is inputMinHeight = L + 16:
+  //   threshold = inputMinHeight + (EXPAND_MIN_LINES - 2) * L   ->   L = 21 gives 58
+  //   box convention:      2 lines 58 (not > 58), 3 lines 79 (fires)          -> icon from the 3rd line
+  //   layout convention:   2 lines 42 (not > 58), 3 lines 63 (fires)          -> icon from the 3rd line
+  // (The previous threshold was inputMinHeight = 37, which both conventions clear at 2 lines - hence the icon
+  // showing one line too early.) Every term scales with fontScale through fs(), so the crossover follows it.
+  // The non-empty gate is the second half: after a programmatic clear the reset below drops the pinned height,
+  // Android re-lays the field out and fires one more single-line measurement — that stale number must never
+  // resurrect the icon while the draft is empty (the value effect cannot refire).
+  const showExpand = value !== "" && contentHeight > inputMinHeight + (EXPAND_MIN_LINES - 2) * inputLineHeight
 
   return (
     <View style={styles.row}>
@@ -109,8 +114,8 @@ export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, mor
           maxFontSizeMultiplier={1.5}
         />
       </View>
-      <View style={[styles.side, isMultiLine && styles.sideVertical]}>
-        {isMultiLine ? <IconButton icon="fullscreen" size={22} style={styles.icon} onPress={onExpand} /> : null}
+      <View style={[styles.side, showExpand && styles.sideVertical]}>
+        {showExpand ? <IconButton icon="fullscreen" size={22} style={styles.icon} onPress={onExpand} /> : null}
         <IconButton icon={showStop ? "stop" : "send"} size={22} style={styles.icon} onPress={showStop ? onStop : () => onSend(value)} />
       </View>
     </View>
