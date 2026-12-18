@@ -7,6 +7,12 @@
  * Instead we replicate the MD3 filled look with a native TextInput: surfaceVariant fill + 4px corner radius, no bottom indicator line (no underline on focus).
  * Auto-grow uses onContentSizeChange to measure content height then explicitly drives clamp(single-line height, 120): never set flex:1/flexGrow on a multiline TextInput —
  * flexBasis:0 makes the outer container start from 0 and the EditText stops growing with content, so the field would not gain height on line wrap.
+ * The same measurement decides the expand affordance, but NEVER by comparing the raw measurement with a constant:
+ * Android's contentSize overshoots by a pixel or two, and every threshold that lands on a line boundary is
+ * crossed one line early. The verdict is (a) the height QUANTIZED to the line grid (visualLineCount) against
+ * (b) the height of the flipped button column (2 x the measured send-button box), so the send-side column only
+ * goes vertical once the field is actually tall enough to host it - otherwise the column would stretch the row
+ * on the very keystroke the icon appeared.
  * Android's onContentSizeChange is unreliable for PROGRAMMATIC value clears (send clears the draft via the controlled `value`):
  * ReactEditText.maybeSetText's empty path runs TextView.setText -> checkForRelayout -> nullLayouts, and the size watcher then
  * measures the stale JS-pinned view height and dedupes it away, so the shrink never reaches JS. Therefore the empty state (and
@@ -17,7 +23,7 @@
  * typing stays responsive while a reply is generating.
  */
 import React from "react"
-import { StyleSheet, Text, TextInput, View } from "react-native"
+import { StyleSheet, Text, TextInput, View, type LayoutChangeEvent } from "react-native"
 import { IconButton, useTheme } from "react-native-paper"
 import { useSnapshot } from "valtio"
 import { fs } from "../../../app/app.ui.theme"
@@ -39,7 +45,8 @@ type ChatInputBarProps = {
    *  it renders the bound mode's first character centered in a round outline circle. */
   onPickMode: () => void
   modeInitial: string
-  /** Expand editor: opens the full-screen draft editor (only offered once the field reaches 3 lines) */
+  /** Expand editor: opens the full-screen draft editor (only offered once the field is tall enough to host the
+   *  flipped button column, i.e. more than three lines at the default font scale) */
   onExpand: () => void
   onSend: (text: string) => void
   onStop: () => void
@@ -47,14 +54,47 @@ type ChatInputBarProps = {
 
 const INPUT_LINE_HEIGHT = 21
 const INPUT_MAX_HEIGHT = 120
-/** The expand affordance appears once the field holds this many visual lines (see the threshold derivation) */
-const EXPAND_MIN_LINES = 3
+/** Vertical text padding inside the field (styles.input top/bottom): part of the contentSize the box reports */
+const INPUT_VPADDING = 8
+/**
+ * Floor for ONE IconButton's box. The real box is measured with onLayout (Paper computes it internally and it does
+ * NOT follow fontScale), but it must never be taken as smaller than a tap target: two 22dp glyphs stacked are not
+ * a button column, and the whole point of the rule is that the field comfortably hosts the column. 44dp is the
+ * conventional minimum touch target, so this is the floor rather than a magic number.
+ */
+const ICON_BUTTON_MIN_BOX = 44
+
+/**
+ * Resolve how many visual lines the field's content occupies from an onContentSizeChange height.
+ *
+ * Why not a plain pixel threshold: "more than k lines" is inputMinHeight + k * lineHeight, which is itself an
+ * exact multiple of the box height, while Android's report overshoots by a pixel or two. A 2-line draft measures
+ * ~60dp against a 58dp box, so it already crossed the old 58dp threshold and the expand button appeared two
+ * lines early (the +slop crossed 79dp at 3 lines just the same). Slop always lands on the wrong side of a `>`
+ * comparison at every k, so the verdict is derived from the LINE COUNT and rounding absorbs the slop instead.
+ *
+ * Convention: Android reports the whole edit-text box (contentSize includes our top/bottom padding), so the
+ * single-line base is lineHeight + 2 * vpad and N lines = base + (N - 1) * lineHeight. Even a 10dp drift (half a
+ * line) is needed to flip the rounding, so this is robust to the measurement slop; and since the field caps at
+ * INPUT_MAX_HEIGHT the interesting range is only 1-5 lines anyway.
+ */
+function visualLineCount(height: number, lineHeight: number, vpad: number): number {
+  if (height <= 0 || lineHeight <= 0) return 0
+  const base = lineHeight + vpad * 2
+  return Math.max(1, Math.round((height - base) / lineHeight) + 1)
+}
 
 export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, moreVisible, onToggleMore, onPickMode, modeInitial, onExpand, onSend, onStop }: ChatInputBarProps) {
   const theme = useTheme()
   const draftSnap = useSnapshot(draftStore, { sync: true })
   const value = draftSnap[draftKey] ?? ""
   const [contentHeight, setContentHeight] = React.useState(0)
+  // Measured box height of ONE send-side button (the flipped column stacks two of them: expand + send/stop)
+  const [sendBoxHeight, setSendBoxHeight] = React.useState(0)
+  const onSendSlotLayout = React.useCallback((e: LayoutChangeEvent) => {
+    const measured = e.nativeEvent.layout.height
+    if (measured > 0) setSendBoxHeight((prev) => (Math.abs(prev - measured) < 0.5 ? prev : measured))
+  }, [])
   // JS-side collapse fallback: after a programmatic clear (send) or a draft swap (conversation switch) Android's
   // onContentSizeChange may not deliver a smaller measurement (see header), so drop the pinned height back to natural
   React.useEffect(() => {
@@ -66,22 +106,31 @@ export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, mor
   const showStop = streaming && !humanWait
   const inputFontSize = fs(theme, 15)
   const inputLineHeight = fs(theme, INPUT_LINE_HEIGHT)
-  const inputMinHeight = inputLineHeight + 8 * 2
-  // Expand affordance = the field really holds 3 visual lines: below that the send-side container stays
-  // horizontal (send only); from EXPAND_MIN_LINES it flips vertical and gains a `fullscreen` expand button
-  // BEFORE (above) the send button.
-  // The threshold has to work under BOTH onContentSizeChange measurement conventions, because RN versions
-  // disagree: some report the whole edit-text box (N lines = N * lineHeight + 16 padding), others only the
-  // text layout (N lines = N * lineHeight). With lineHeight L, one line + padding is inputMinHeight = L + 16:
-  //   threshold = inputMinHeight + (EXPAND_MIN_LINES - 2) * L   ->   L = 21 gives 58
-  //   box convention:      2 lines 58 (not > 58), 3 lines 79 (fires)          -> icon from the 3rd line
-  //   layout convention:   2 lines 42 (not > 58), 3 lines 63 (fires)          -> icon from the 3rd line
-  // (The previous threshold was inputMinHeight = 37, which both conventions clear at 2 lines - hence the icon
-  // showing one line too early.) Every term scales with fontScale through fs(), so the crossover follows it.
-  // The non-empty gate is the second half: after a programmatic clear the reset below drops the pinned height,
-  // Android re-lays the field out and fires one more single-line measurement — that stale number must never
+  const inputMinHeight = inputLineHeight + INPUT_VPADDING * 2
+  // Expand affordance = the field is tall enough to host the FLIPPED button column (expand + send/stop stacked).
+  // Two parts, both required:
+  //   1. QUANTIZE the measurement to the line grid - never compare the raw contentHeight with a constant. Android
+  //      overshoots by a pixel or two, so any "height > threshold" fires one line early at every threshold (a
+  //      2-line draft measures ~60 against its 58 box); the quantized value only ever takes the exact grid values,
+  //      which the slop cannot move.
+  //   2. Compare against 2 x the button box, floored at ICON_BUTTON_MIN_BOX: the flipped column's height is the
+  //      constraint (the row is flex-end, so flipping before the field is that tall would stretch the whole row on
+  //      that keystroke), but the column must also stay a real tap target rather than two bare glyphs.
+  // With the measured box landing at 44dp (column 88) the crossover per font-scale preset looks like this
+  // (L = fs(21), base = L + 16):
+  //   0.9  (L 19): 3 lines 73 < 88 <= 4 lines 92    -> 4th line
+  //   1.0  (L 21): 3 lines 79 < 88 <= 4 lines 100   -> 4th line
+  //   1.1  (L 23): 3 lines 85 < 88 <= 4 lines 108   -> 4th line
+  //   1.25 (L 26): 3 lines 94 >= 88                 -> 3rd line (the taller text is itself enough room)
+  // A larger measured box only delays the flip by a line, which is the safe direction: the icon can never appear
+  // before the column physically fits.
+  // The non-empty gate is the third part: after a programmatic clear the reset above drops the pinned height,
+  // Android re-lays the field out and fires one more single-line measurement - that stale number must never
   // resurrect the icon while the draft is empty (the value effect cannot refire).
-  const showExpand = value !== "" && contentHeight > inputMinHeight + (EXPAND_MIN_LINES - 2) * inputLineHeight
+  const contentLines = visualLineCount(contentHeight, inputLineHeight, INPUT_VPADDING)
+  const snappedHeight = contentLines > 0 ? Math.min(INPUT_MAX_HEIGHT, inputMinHeight + (contentLines - 1) * inputLineHeight) : 0
+  const buttonColumnHeight = Math.max(sendBoxHeight, ICON_BUTTON_MIN_BOX) * 2
+  const showExpand = value !== "" && snappedHeight >= buttonColumnHeight
 
   return (
     <View style={styles.row}>
@@ -116,7 +165,10 @@ export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, mor
       </View>
       <View style={[styles.side, showExpand && styles.sideVertical]}>
         {showExpand ? <IconButton icon="fullscreen" size={22} style={styles.icon} onPress={onExpand} /> : null}
-        <IconButton icon={showStop ? "stop" : "send"} size={22} style={styles.icon} onPress={showStop ? onStop : () => onSend(value)} />
+        {/* Measured here (always mounted, one button): its height is the unit the flipped column is built from */}
+        <View style={styles.iconSlot} onLayout={onSendSlotLayout}>
+          <IconButton icon={showStop ? "stop" : "send"} size={22} style={styles.icon} onPress={showStop ? onStop : () => onSend(value)} />
+        </View>
       </View>
     </View>
   )
@@ -133,6 +185,8 @@ const styles = StyleSheet.create({
   },
   side: { flexDirection: "row", alignItems: "center", justifyContent: "center" },
   sideVertical: { flexDirection: "column" },
+  // Shrink-wraps its single IconButton so onLayout reports exactly that button's box (the column unit)
+  iconSlot: { alignItems: "center", justifyContent: "center" },
   icon: { margin: 0 },
   // Agent Mode roundel: first character of the bound mode centered in an outlined circle
   badge: {
@@ -159,8 +213,8 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: INPUT_LINE_HEIGHT,
     paddingHorizontal: 10,
-    paddingTop: 8,
-    paddingBottom: 8,
+    paddingTop: INPUT_VPADDING,
+    paddingBottom: INPUT_VPADDING,
     textAlignVertical: "top",
     includeFontPadding: false,
     backgroundColor: "transparent",
