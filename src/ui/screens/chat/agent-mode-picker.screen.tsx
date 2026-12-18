@@ -5,25 +5,32 @@
  *   tool calls, never interrupts a running turn) + remembers it as the app's last-used mode.
  * - From Settings ("Agent Mode" row, no bindTo): the last-used (new-conversation default) mode is highlighted
  *   and tapping a row rewrites that default. Both entries highlight and switch through the same list.
- * Rows: built-ins pinned first (Untrusted/Read/Edit/All - immutable, no pencil/trash), then custom modes
- * localeCompare. Custom rows carry a pencil (-> Edit mode page) and a trash (ConfirmDialog; deleting the
- * currently-highlighted mode falls the selection back to Read). Header [+] first shows a confirm dialog,
- * then opens the Edit page with the CURRENT mode's switches as the template and an inline Name row.
+ * List form follows the management-page standard (rule 27): FlatList(padding 12) + Card(marginVertical 8) +
+ * Card.Title(minHeight 56, one title line + one subtitle line) + List.Icon on the left + the row actions in
+ * `cardActions` on the right. Selected row = full card `secondaryContainer` + `onSecondaryContainer` text /
+ * icon (rule 18); selection text never uses `primary`.
+ * Rows: built-ins pinned first (Untrusted/Read/Edit/All - immutable), then custom modes localeCompare.
+ * Row menu (dots-horizontal): Edit permissions / Rename / Duplicate (custom rows) and Duplicate only
+ * (built-ins, which cannot be modified). Rename + Duplicate + create all go through the same AppDialog name
+ * prompt (local state + useModalInputFocus + validateAgentModeName; an invalid or duplicate name keeps the
+ * dialog open with a problem notice). Header [+] -> name dialog -> the Edit page, which starts from the
+ * CURRENT mode's switches as the template (that is also the "copy a built-in" path).
  * Header also carries the rule-38 transfer icons (export-variant / file-import) for `v1/agentmode`.
- * Selected row = full-row `secondaryContainer` pill + `onSecondaryContainer` text (rule 18 vocabulary);
- * selection text never uses `primary`.
  */
 import React, { useCallback, useState } from "react"
-import { ScrollView, StyleSheet, Text, View } from "react-native"
-import { Divider, IconButton, useTheme } from "react-native-paper"
+import { FlatList, RefreshControl, StyleSheet, Text, View } from "react-native"
+import { Card, IconButton, List, Menu, TextInput, useTheme } from "react-native-paper"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useFocusEffect } from "@react-navigation/native"
 import { fs, type MD3Theme } from "../../../app/app.ui.theme"
 import {
+  AGENT_MODE_NAME_MAX,
   kAgentModeStore,
   saveLastUsedAgentModeId,
   toolClass,
+  validateAgentModeName,
   type AgentMode,
+  type AgentModeTools,
 } from "../../../core/agent-modes"
 import { updateConversationMeta } from "../../../state/chat"
 import { showNotice } from "../../../state/notice"
@@ -31,7 +38,12 @@ import { showToast } from "../../../state/toast"
 import { useYamlTransfer } from "../../components/yaml-transfer"
 import { KIND_AGENT_MODE } from "../../../core/transfer"
 import { AppPressable } from "../../components/app-pressable"
+import { AppDialog } from "../../components/app-dialog"
 import { ConfirmDialog } from "../../components/confirm-dialog"
+import { dialogCompact } from "../../components/dialog-compact"
+import { DialogButton } from "../../components/dialog-button"
+import { dialogLiftStyle, useKeyboardLift } from "../../use-keyboard-lift"
+import { useModalInputFocus } from "../../use-modal-input-focus"
 
 export interface AgentModePickerParams {
   /** Present = chat entry: tapping a row rebinds this conversation. Absent = Settings entry: rewrites the default. */
@@ -40,9 +52,23 @@ export interface AgentModePickerParams {
   currentId: string
 }
 
-/** Class letter shown in the row's roundel (U/R/E/A for built-ins, first letter for customs) */
-function modeInitial(mode: AgentMode): string {
-  return Array.from(mode.name.trim())[0]?.toUpperCase() ?? "?"
+/** The one name prompt behind create / rename / duplicate. `target` is the row the action came from. */
+type NamingState = { kind: "create" } | { kind: "rename" | "duplicate"; target: AgentMode } | null
+
+const DUPLICATE_SUFFIX = " copy"
+
+/** `${name} copy`, keeping the whole name inside AGENT_MODE_NAME_MAX (the base is trimmed to make room). */
+function duplicatePrefill(name: string): string {
+  const base = name.trim().slice(0, AGENT_MODE_NAME_MAX - DUPLICATE_SUFFIX.length).trim()
+  return `${base}${DUPLICATE_SUFFIX}`
+}
+
+/** "RWE" style letter summary of the auto-approved tool classes (subtitle decoration). */
+function classSummary(tools: AgentModeTools): string {
+  return Object.entries(tools)
+    .filter(([, on]) => on)
+    .map(([name]) => toolClass(name)?.[0]?.toUpperCase() ?? "?")
+    .join("")
 }
 
 export function AgentModePickerScreen({ navigation, route }: { navigation: any; route: { params?: AgentModePickerParams } }) {
@@ -51,8 +77,14 @@ export function AgentModePickerScreen({ navigation, route }: { navigation: any; 
   const bindTo = route.params?.bindTo
   const [modes, setModes] = useState<AgentMode[]>([])
   const [currentId, setCurrentId] = useState(route.params?.currentId ?? "")
-  const [confirmCreate, setConfirmCreate] = useState(false)
   const [deleting, setDeleting] = useState<AgentMode | null>(null)
+  const [menuFor, setMenuFor] = useState<string | null>(null)
+  const [naming, setNaming] = useState<NamingState>(null)
+  const [nameText, setNameText] = useState("")
+  const [refreshing, setRefreshing] = useState(false)
+  const keyboardLift = useKeyboardLift()
+  const dlgStyle = dialogLiftStyle(keyboardLift)
+  const nameInputRef = useModalInputFocus(naming !== null)
 
   const refresh = useCallback(() => {
     setModes(kAgentModeStore().list())
@@ -61,6 +93,15 @@ export function AgentModePickerScreen({ navigation, route }: { navigation: any; 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   useFocusEffect(refresh)
+
+  const onRefresh = useCallback(() => {
+    setRefreshing(true)
+    try {
+      refresh()
+    } finally {
+      setRefreshing(false)
+    }
+  }, [refresh])
 
   const transfer = useYamlTransfer({
     navigation,
@@ -80,13 +121,20 @@ export function AgentModePickerScreen({ navigation, route }: { navigation: any; 
       title: "Agent Mode",
       headerRight: () => (
         <View style={styles.headerActions}>
-          <IconButton icon="export-variant" size={20} onPress={transfer.openExport} />
-          <IconButton icon="file-import" size={20} onPress={transfer.openImport} />
-          <IconButton icon="plus" size={22} onPress={() => setConfirmCreate(true)} />
+          <IconButton icon="export-variant" size={20} disabled={transfer.exporting} onPress={transfer.openExport} />
+          <IconButton icon="file-import" size={20} disabled={transfer.importing} onPress={transfer.openImport} />
+          <IconButton
+            icon="plus"
+            size={22}
+            onPress={() => {
+              setNameText("")
+              setNaming({ kind: "create" })
+            }}
+          />
         </View>
       ),
     })
-  }, [navigation, transfer])
+  }, [navigation, transfer.exporting, transfer.importing, transfer.openExport, transfer.openImport])
 
   const switchTo = async (mode: AgentMode) => {
     setCurrentId(mode.id)
@@ -116,79 +164,163 @@ export function AgentModePickerScreen({ navigation, route }: { navigation: any; 
     }
   }
 
-  const openCreate = () => {
-    setConfirmCreate(false)
-    const template = kAgentModeStore().get(currentId) ?? kAgentModeStore().get(kAgentModeStore().effectiveId(null))
-    navigation.navigate("AgentModeEdit", { templateTools: template?.tools })
+  const openRename = (target: AgentMode) => {
+    setMenuFor(null)
+    setNameText(target.name)
+    setNaming({ kind: "rename", target })
   }
+
+  const openDuplicate = (target: AgentMode) => {
+    setMenuFor(null)
+    setNameText(duplicatePrefill(target.name))
+    setNaming({ kind: "duplicate", target })
+  }
+
+  /**
+   * The single writer behind all three name flows. Create hands the name to the Edit page (which writes on
+   * save); rename / duplicate write here and stay on the list. An invalid name keeps the dialog open.
+   */
+  const commitName = async () => {
+    const state = naming
+    if (!state) return
+    if (state.kind === "create") {
+      const err = validateAgentModeName(nameText, (lower) => kAgentModeStore().nameTaken(lower))
+      if (err) {
+        showNotice(err, { title: "Invalid name" })
+        return
+      }
+      const name = nameText.trim()
+      setNaming(null)
+      const template = kAgentModeStore().get(currentId) ?? kAgentModeStore().get(kAgentModeStore().effectiveId(null))
+      navigation.navigate("AgentModeEdit", { name, templateTools: template?.tools })
+      return
+    }
+    const target = state.target
+    // Rename may keep its own name (exclude the row); a duplicate must be unique against EVERY mode,
+    // the row it copies from included.
+    const err = validateAgentModeName(nameText, (lower) =>
+      state.kind === "duplicate" ? kAgentModeStore().nameTaken(lower) : kAgentModeStore().nameTaken(lower, target.id)
+    )
+    if (err) {
+      showNotice(err, { title: "Invalid name" })
+      return
+    }
+    const name = nameText.trim()
+    setNaming(null)
+    try {
+      if (state.kind === "rename") {
+        if (name === target.name) return // nothing changed
+        await kAgentModeStore().rename(target.id, name)
+      } else {
+        await kAgentModeStore().create(name, { ...target.tools })
+        showToast("Mode duplicated")
+      }
+      refresh()
+    } catch (err2: any) {
+      showNotice(String(err2?.message ?? err2), { title: state.kind === "rename" ? "Rename failed" : "Duplicate failed" })
+    }
+  }
+
+  const namingCopy =
+    naming?.kind === "rename"
+      ? { title: "Rename mode", confirm: "Save" }
+      : naming?.kind === "duplicate"
+      ? { title: "Duplicate mode", confirm: "Create" }
+      : { title: "New agent mode", confirm: "Next" }
 
   return (
     <View style={[styles.screen, { paddingBottom: insets.bottom }]}>
-      <ScrollView contentContainerStyle={styles.list}>
-        {modes.map((mode) => {
-          const selected = mode.id === currentId
-          const cls = Object.entries(mode.tools)
-            .filter(([, on]) => on)
-            .map(([name]) => toolClass(name)?.[0]?.toUpperCase() ?? "?")
-            .join("")
+      <FlatList
+        data={modes}
+        keyExtractor={(m) => m.id}
+        contentContainerStyle={styles.listPad}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+        ListEmptyComponent={
+          <Text style={[styles.empty, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 14) }]}>No agent modes yet</Text>
+        }
+        renderItem={({ item }) => {
+          const selected = item.id === currentId
+          const cls = classSummary(item.tools)
+          const selectedText = { color: theme.colors.onSecondaryContainer }
           return (
-            <View key={mode.id}>
-              <View style={styles.rowWrap}>
-                <AppPressable onPress={() => void switchTo(mode)} pressedStyle={styles.rowPressed}>
-                  <View style={[styles.row, selected && { backgroundColor: theme.colors.secondaryContainer }]}>
-                    <View style={[styles.roundel, { borderColor: theme.colors.primary }]}>
-                      <Text style={[styles.roundelText, { color: theme.colors.primary, fontSize: fs(theme, 13) }]}>
-                        {modeInitial(mode)}
-                      </Text>
-                    </View>
-                    <View style={styles.rowText}>
-                      <Text
-                        style={[
-                          styles.rowTitle,
-                          { color: selected ? theme.colors.onSecondaryContainer : theme.colors.onSurface, fontSize: fs(theme, 15) },
-                        ]}
-                        numberOfLines={1}
+            <AppPressable accessibilityRole="button" onPress={() => void switchTo(item)}>
+              <Card style={[styles.card, selected && { backgroundColor: theme.colors.secondaryContainer }]}>
+                <Card.Title
+                  style={styles.cardTitle}
+                  title={item.name}
+                  titleNumberOfLines={1}
+                  titleStyle={selected ? selectedText : undefined}
+                  subtitle={`${item.builtin ? "Built-in" : "Custom"} · auto-approves ${cls || "none"}`}
+                  subtitleNumberOfLines={1}
+                  subtitleStyle={selected ? selectedText : undefined}
+                  left={(p) => (
+                    <List.Icon {...p} icon="shield-check-outline" color={selected ? theme.colors.onSecondaryContainer : undefined} />
+                  )}
+                  right={() => (
+                    <View style={styles.cardActions}>
+                      <Menu
+                        visible={menuFor === item.id}
+                        onDismiss={() => setMenuFor(null)}
+                        anchor={<IconButton icon="dots-horizontal" size={20} onPress={() => setMenuFor(item.id)} />}
                       >
-                        {mode.name}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.rowSub,
-                          { color: selected ? theme.colors.onSecondaryContainer : theme.colors.onSurfaceVariant, fontSize: fs(theme, 12) },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {mode.builtin ? "Built-in" : "Custom"} · auto-approves {cls || "none"}
-                      </Text>
+                        {!item.builtin ? (
+                          <Menu.Item
+                            title="Edit permissions"
+                            leadingIcon="tune-variant"
+                            onPress={() => {
+                              setMenuFor(null)
+                              navigation.navigate("AgentModeEdit", { modeId: item.id })
+                            }}
+                          />
+                        ) : null}
+                        {!item.builtin ? (
+                          <Menu.Item title="Rename" leadingIcon="rename-box" onPress={() => openRename(item)} />
+                        ) : null}
+                        <Menu.Item title="Duplicate" leadingIcon="content-copy" onPress={() => openDuplicate(item)} />
+                        {!item.builtin ? (
+                          <Menu.Item
+                            title="Delete"
+                            leadingIcon="delete-outline"
+                            titleStyle={{ color: theme.colors.error }}
+                            onPress={() => {
+                              setMenuFor(null)
+                              setDeleting(item)
+                            }}
+                          />
+                        ) : null}
+                      </Menu>
                     </View>
-                  </View>
-                </AppPressable>
-                {!mode.builtin ? (
-                  <View style={styles.rowActions}>
-                    <IconButton
-                      icon="pencil-outline"
-                      size={18}
-                      onPress={() => navigation.navigate("AgentModeEdit", { modeId: mode.id })}
-                    />
-                    <IconButton icon="trash-can-outline" size={18} onPress={() => setDeleting(mode)} />
-                  </View>
-                ) : null}
-              </View>
-              <Divider />
-            </View>
+                  )}
+                />
+              </Card>
+            </AppPressable>
           )
-        })}
-      </ScrollView>
+        }}
+      />
       {transfer.dialogs}
 
-      <ConfirmDialog
-        visible={confirmCreate}
-        title="New agent mode"
-        body="Create a custom agent mode? It starts as a copy of the current mode's per-tool permissions; you can edit every switch before saving."
-        confirmLabel="Create"
-        onConfirm={openCreate}
-        onCancel={() => setConfirmCreate(false)}
-      />
+      <AppDialog visible={naming !== null} onDismiss={() => setNaming(null)} style={dlgStyle}>
+        <AppDialog.Title style={dialogCompact.title}>{namingCopy.title}</AppDialog.Title>
+        <AppDialog.Content style={dialogCompact.content}>
+          <TextInput
+            ref={nameInputRef}
+            mode="outlined"
+            dense
+            label={`Name (max ${AGENT_MODE_NAME_MAX})`}
+            value={nameText}
+            onChangeText={setNameText}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+        </AppDialog.Content>
+        <AppDialog.Actions style={dialogCompact.actions}>
+          <DialogButton onPress={() => setNaming(null)}>Cancel</DialogButton>
+          <DialogButton mode="contained" onPress={() => void commitName()}>
+            {namingCopy.confirm}
+          </DialogButton>
+        </AppDialog.Actions>
+      </AppDialog>
+
       <ConfirmDialog
         visible={!!deleting}
         title={`Delete "${deleting?.name ?? ""}"?`}
@@ -204,30 +336,10 @@ export function AgentModePickerScreen({ navigation, route }: { navigation: any; 
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  list: { paddingBottom: 24 },
-  rowWrap: { flexDirection: "row", alignItems: "center" },
-  row: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    minHeight: 56,
-  },
-  rowPressed: { opacity: 0.7 },
-  roundel: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    borderWidth: 1.5,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  roundelText: { fontFamily: "monospace", fontWeight: "600", includeFontPadding: false, textAlign: "center" },
-  rowText: { flex: 1, gap: 2 },
-  rowTitle: { fontWeight: "600" },
-  rowSub: {},
-  rowActions: { flexDirection: "row", alignItems: "center", marginRight: 4 },
+  listPad: { padding: 12 },
+  card: { marginVertical: 8 },
+  cardTitle: { minHeight: 56 },
+  cardActions: { flexDirection: "row", alignItems: "center", marginRight: 4 },
+  empty: { textAlign: "center", marginTop: 24 },
   headerActions: { flexDirection: "row", alignItems: "center" },
 })

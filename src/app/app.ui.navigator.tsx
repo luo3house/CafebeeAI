@@ -74,7 +74,7 @@ export type RootStackParamList = {
   TextEditor: TextEditorParams
   SettingsHome: undefined
   AgentModePicker: { bindTo?: { projectId: string; convId: string }; currentId: string }
-  AgentModeEdit: { modeId?: string; templateTools?: Record<string, boolean> }
+  AgentModeEdit: { modeId?: string; name?: string; templateTools?: Record<string, boolean> }
   DraftEditor: undefined
   SettingsBackground: undefined
   SettingsExperimental: undefined
@@ -199,7 +199,7 @@ export function RootNavigator() {
         <Stack.Screen name="TextEditor" component={TextEditorScreen} options={{ title: "Edit" }} />
         <Stack.Screen name="SettingsHome" component={SettingsScreen} options={{ title: "Settings" }} />
         <Stack.Screen name="AgentModePicker" component={AgentModePickerScreen} options={{ title: "Agent Mode" }} />
-        <Stack.Screen name="AgentModeEdit" component={AgentModeEditScreen} options={{ title: "Edit mode" }} />
+        <Stack.Screen name="AgentModeEdit" component={AgentModeEditScreen} options={{ title: "Approve tools" }} />
         <Stack.Screen name="DraftEditor" component={DraftEditorScreen} options={{ title: "Edit message" }} />
         <Stack.Screen name="SettingsBackground" component={SettingsBackgroundScreen} options={{ title: "Background & Notifications" }} />
         <Stack.Screen name="SettingsRunner" component={SettingsRunnerScreen} options={{ title: "Remote Runner" }} />
