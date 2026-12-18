@@ -1,20 +1,24 @@
 /**
  * Agent Mode picker + management (the "tool mode" switcher): ONE page serves both entry points.
- * - From the chat input-bar roundel (`bindTo` = { projectId, convId }): the conversation's mode is highlighted
- *   and tapping a row rebinds THIS conversation (sticky write like the model binding; affects only the next
- *   tool calls, never interrupts a running turn) + remembers it as the app's last-used mode.
- * - From Settings ("Agent Mode" row, no bindTo): the last-used (new-conversation default) mode is highlighted
- *   and tapping a row rewrites that default. Both entries highlight and switch through the same list.
+ * - From the chat input-bar roundel (`bindTo` = { projectId, convId }): the conversation's mode is highlighted,
+ *   tapping a row rebinds THIS conversation (sticky write like the model binding; affects only the next
+ *   tool calls, never interrupts a running turn), remembers it as the app's last-used mode, shows
+ *   "Current mode: <name>" and returns to the chat.
+ * - From Settings ("Agent Mode" row, no bindTo): purely a MANAGEMENT page - rows are NOT pressable (no press
+ *   feedback, tapping one can never navigate away); only the row menu acts. The highlight still marks the
+ *   last-used mode (the new-conversation default), which is a cache, not a setting.
  * List form follows the management-page standard (rule 27): FlatList(padding 12) + Card(marginVertical 8) +
  * Card.Title(minHeight 56, one title line + one subtitle line) + List.Icon on the left + the row actions in
  * `cardActions` on the right. Selected row = full card `secondaryContainer` + `onSecondaryContainer` text /
  * icon (rule 18); selection text never uses `primary`.
- * Rows: built-ins pinned first (Untrusted/Read/Edit/All - immutable), then custom modes localeCompare.
- * Row menu (dots-horizontal): Edit permissions / Rename / Duplicate (custom rows) and Duplicate only
+ * Subtitle = permission counts (`approve 5 · ask 8`, zero counts omitted) because permission is tri-state
+ * (deny / ask / approve, core/agent-modes.ts) and a letter summary lost its meaning.
+ * Rows: built-ins pinned first (Untrusted/Read/Edit/All/Disabled - immutable), then custom modes localeCompare.
+ * Row menu (dots-horizontal): Edit permissions / Rename / Duplicate / Delete (custom rows) and Duplicate only
  * (built-ins, which cannot be modified). Rename + Duplicate + create all go through the same AppDialog name
  * prompt (local state + useModalInputFocus + validateAgentModeName; an invalid or duplicate name keeps the
  * dialog open with a problem notice). Header [+] -> name dialog -> the Edit page, which starts from the
- * CURRENT mode's switches as the template (that is also the "copy a built-in" path).
+ * CURRENT mode's permissions as the template (that is also the "copy a built-in" path).
  * Header also carries the rule-38 transfer icons (export-variant / file-import) for `v1/agentmode`.
  */
 import React, { useCallback, useState } from "react"
@@ -27,9 +31,9 @@ import {
   AGENT_MODE_NAME_MAX,
   kAgentModeStore,
   saveLastUsedAgentModeId,
-  toolClass,
   validateAgentModeName,
   type AgentMode,
+  type AgentModePermission,
   type AgentModeTools,
 } from "../../../core/agent-modes"
 import { updateConversationMeta } from "../../../state/chat"
@@ -63,12 +67,12 @@ function duplicatePrefill(name: string): string {
   return `${base}${DUPLICATE_SUFFIX}`
 }
 
-/** "RWE" style letter summary of the auto-approved tool classes (subtitle decoration). */
-function classSummary(tools: AgentModeTools): string {
-  return Object.entries(tools)
-    .filter(([, on]) => on)
-    .map(([name]) => toolClass(name)?.[0]?.toUpperCase() ?? "?")
-    .join("")
+/** "approve 5 · ask 8 · deny 2" - only non-zero counts, in Deny/Ask/Approve order's reverse for readability. */
+function permissionSummary(tools: AgentModeTools): string {
+  const counts = { approve: 0, ask: 0, deny: 0 } as Record<AgentModePermission, number>
+  for (const value of Object.values(tools)) counts[value] += 1
+  const parts = (["approve", "ask", "deny"] as const).filter((k) => counts[k] > 0).map((k) => `${k} ${counts[k]}`)
+  return parts.join(" · ") || "ask 13"
 }
 
 export function AgentModePickerScreen({ navigation, route }: { navigation: any; route: { params?: AgentModePickerParams } }) {
@@ -137,10 +141,12 @@ export function AgentModePickerScreen({ navigation, route }: { navigation: any; 
   }, [navigation, transfer.exporting, transfer.importing, transfer.openExport, transfer.openImport])
 
   const switchTo = async (mode: AgentMode) => {
+    if (!bindTo) return // Settings entry is management-only: rows do not bind anything (see renderItem)
     setCurrentId(mode.id)
     try {
       await saveLastUsedAgentModeId(mode.id)
-      if (bindTo) await updateConversationMeta(bindTo.projectId, bindTo.convId, { agentModeId: mode.id })
+      await updateConversationMeta(bindTo.projectId, bindTo.convId, { agentModeId: mode.id })
+      showToast(`Current mode: ${mode.name}`)
       navigation.goBack()
     } catch (err: any) {
       showNotice(String(err?.message ?? err), { title: "Update failed" })
@@ -240,60 +246,67 @@ export function AgentModePickerScreen({ navigation, route }: { navigation: any; 
         }
         renderItem={({ item }) => {
           const selected = item.id === currentId
-          const cls = classSummary(item.tools)
+          const summary = permissionSummary(item.tools)
           const selectedText = { color: theme.colors.onSecondaryContainer }
-          return (
+          const card = (
+            <Card style={[styles.card, selected && { backgroundColor: theme.colors.secondaryContainer }]}>
+              <Card.Title
+                style={styles.cardTitle}
+                title={item.name}
+                titleNumberOfLines={1}
+                titleStyle={selected ? selectedText : undefined}
+                subtitle={`${item.builtin ? "Built-in" : "Custom"} · ${summary}`}
+                subtitleNumberOfLines={1}
+                subtitleStyle={selected ? selectedText : undefined}
+                left={(p) => (
+                  <List.Icon {...p} icon="shield-check-outline" color={selected ? theme.colors.onSecondaryContainer : undefined} />
+                )}
+                right={() => (
+                  <View style={styles.cardActions}>
+                    <Menu
+                      visible={menuFor === item.id}
+                      onDismiss={() => setMenuFor(null)}
+                      anchor={<IconButton icon="dots-horizontal" size={20} onPress={() => setMenuFor(item.id)} />}
+                    >
+                      {!item.builtin ? (
+                        <Menu.Item
+                          title="Edit permissions"
+                          leadingIcon="tune-variant"
+                          onPress={() => {
+                            setMenuFor(null)
+                            navigation.navigate("AgentModeEdit", { modeId: item.id })
+                          }}
+                        />
+                      ) : null}
+                      {!item.builtin ? (
+                        <Menu.Item title="Rename" leadingIcon="rename-box" onPress={() => openRename(item)} />
+                      ) : null}
+                      <Menu.Item title="Duplicate" leadingIcon="content-copy" onPress={() => openDuplicate(item)} />
+                      {!item.builtin ? (
+                        <Menu.Item
+                          title="Delete"
+                          leadingIcon="delete-outline"
+                          titleStyle={{ color: theme.colors.error }}
+                          onPress={() => {
+                            setMenuFor(null)
+                            setDeleting(item)
+                          }}
+                        />
+                      ) : null}
+                    </Menu>
+                  </View>
+                )}
+              />
+            </Card>
+          )
+          // Chat entry (roundel): the whole card binds the conversation. Settings entry: management only -
+          // no pressable at all, so rows carry no press feedback and tapping one can never navigate away.
+          return bindTo ? (
             <AppPressable accessibilityRole="button" onPress={() => void switchTo(item)}>
-              <Card style={[styles.card, selected && { backgroundColor: theme.colors.secondaryContainer }]}>
-                <Card.Title
-                  style={styles.cardTitle}
-                  title={item.name}
-                  titleNumberOfLines={1}
-                  titleStyle={selected ? selectedText : undefined}
-                  subtitle={`${item.builtin ? "Built-in" : "Custom"} · auto-approves ${cls || "none"}`}
-                  subtitleNumberOfLines={1}
-                  subtitleStyle={selected ? selectedText : undefined}
-                  left={(p) => (
-                    <List.Icon {...p} icon="shield-check-outline" color={selected ? theme.colors.onSecondaryContainer : undefined} />
-                  )}
-                  right={() => (
-                    <View style={styles.cardActions}>
-                      <Menu
-                        visible={menuFor === item.id}
-                        onDismiss={() => setMenuFor(null)}
-                        anchor={<IconButton icon="dots-horizontal" size={20} onPress={() => setMenuFor(item.id)} />}
-                      >
-                        {!item.builtin ? (
-                          <Menu.Item
-                            title="Edit permissions"
-                            leadingIcon="tune-variant"
-                            onPress={() => {
-                              setMenuFor(null)
-                              navigation.navigate("AgentModeEdit", { modeId: item.id })
-                            }}
-                          />
-                        ) : null}
-                        {!item.builtin ? (
-                          <Menu.Item title="Rename" leadingIcon="rename-box" onPress={() => openRename(item)} />
-                        ) : null}
-                        <Menu.Item title="Duplicate" leadingIcon="content-copy" onPress={() => openDuplicate(item)} />
-                        {!item.builtin ? (
-                          <Menu.Item
-                            title="Delete"
-                            leadingIcon="delete-outline"
-                            titleStyle={{ color: theme.colors.error }}
-                            onPress={() => {
-                              setMenuFor(null)
-                              setDeleting(item)
-                            }}
-                          />
-                        ) : null}
-                      </Menu>
-                    </View>
-                  )}
-                />
-              </Card>
+              {card}
             </AppPressable>
+          ) : (
+            card
           )
         }}
       />

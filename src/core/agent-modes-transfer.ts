@@ -2,11 +2,11 @@
  * Agent mode kind module for the unified YAML transfer (rule 38): documents of `kind: v1/agentmode`
  * carrying `{ id?, name, tools }` - one document per mode, no secrets (a permission map is not a secret),
  * exported verbatim. Built-in modes (reserved ids, see core/agent-modes.ts) are NEVER exported, and an
- * import document claiming a built-in id is rejected per row. Unknown keys inside `tools` are IGNORED
- * (a document written by a future version with more tools imports cleanly; those tools fall back to
- * "approval required" at match time); missing keys mean false. Names are unique case-insensitively, so a
- * name colliding with a different entry (stored or built-in) is an entry-level error: skip + report,
- * never renamed automatically.
+ * import document claiming a built-in id is rejected per row. `tools` values are the `deny | ask | approve`
+ * enum; unknown tool KEYS are ignored (a document written by a future version with more tools imports
+ * cleanly - those tools fall back to `ask` at match time) and missing keys mean `ask`. Names are unique
+ * case-insensitively, so a name colliding with a different entry (stored or built-in) is an entry-level
+ * error: skip + report, never renamed automatically.
  *
  * Matching: id hit -> update (rename when changed + replace tools); free id -> createWithId preserving it;
  * absent id -> create.
@@ -17,6 +17,7 @@ import {
   isBuiltinAgentModeId,
   kAgentModeStore,
   normalizeTools,
+  type AgentModeTools,
 } from "./agent-modes"
 import { ID_RE, KIND_AGENT_MODE, renderStream, type KindValidation } from "./transfer"
 
@@ -25,12 +26,15 @@ export const AGENT_MODE_DOC_KIND = KIND_AGENT_MODE
 const agentModeSpecSchema = z.object({
   id: z.string().regex(ID_RE, `id must match ${ID_RE.source}`).optional(),
   name: z.string().trim().min(1, "cannot be empty").max(AGENT_MODE_NAME_MAX),
-  tools: z.record(z.string(), z.boolean()),
+  // Breaking change (2026-11-28): per-tool values are the deny/ask/approve enum, not booleans. A legacy
+  // boolean document now fails this schema and is skipped + reported per document (kind name unchanged,
+  // so the file is never treated as a foreign stream and aborted wholesale).
+  tools: z.record(z.string(), z.enum(["deny", "ask", "approve"])),
 })
 
 type AgentModeSpec = z.infer<typeof agentModeSpecSchema>
 
-function modeDoc(id: string, name: string, tools: Record<string, boolean>): { kind: string; spec: Record<string, unknown> } {
+function modeDoc(id: string, name: string, tools: AgentModeTools): { kind: string; spec: Record<string, unknown> } {
   return { kind: AGENT_MODE_DOC_KIND, spec: { id, name, tools } }
 }
 

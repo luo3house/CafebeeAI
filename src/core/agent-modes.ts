@@ -1,7 +1,17 @@
 /**
- * Agent Mode registry (the "tool mode" feature): per-tool auto-approval policies shared app-wide. A mode
- * answers one question per tool call - "does this call run immediately, or does it pause for a human
- * approval card?" - and is bound per conversation (`Conversation.agentModeId`, sticky like the model binding).
+ * Agent Mode registry (the "tool mode" feature): per-tool permission policies shared app-wide. A mode
+ * answers one question per tool call - "run it, ask the human, or refuse it?" - and is bound per
+ * conversation (`Conversation.agentModeId`, sticky like the model binding).
+ *
+ * Permission is a THREE-VALUE enum (breaking change, 2026-11-28):
+ *   deny    = the call does NOT run; a terminal `Rejected` card appears and the model gets
+ *             `This call was rejected` (deliberately indistinguishable from a human rejection).
+ *             No pending item, no "Needs attention" notification - nobody is asked.
+ *   ask     = pause on the approval card; the human decides (DEFAULT for unknown/missing values).
+ *   approve = run immediately, no card.
+ * `normalizeTools` is the ONLY normalization entry point: legacy booleans migrate losslessly
+ * (`true` -> approve, `false` -> ask) so an old `tool-modes.json` keeps its modes with permissions
+ * falling back to `ask`, and any unknown value reads as `ask`.
  *
  * Tool taxonomy (the only three classes; 13 tools after show_form was removed):
  *   READ   = read_file / list_files / search_files
@@ -9,14 +19,17 @@
  *   RUNNER = list_runners / runner_upload / runner_exec / runner_download
  * (list_runners is RUNNER-class on purpose: probing hosts is an outbound request, so it stays conservative.)
  *
- * Four built-in modes (read-only, never exported, stable reserved ids = all-zero uuids with an incrementing
- * tail) in fixed list order:
- *   Untrusted (0001): nothing auto-approved - every call pauses
- *   Read      (0002): READ auto-approved                                    (the default for new sessions)
- *   Edit      (0003): READ + WRITE auto-approved, RUNNER still pauses
- *   All       (0004): everything auto-approved (the old `auto_approve_writes` semantics)
+ * Five built-in modes (read-only, never exported, stable reserved ids = all-zero uuids with an
+ * incrementing tail) in fixed list order. A built-in is a FIXED POLICY, never an interactive prompt: anything
+ * its allow-list does not cover is `deny`, not `ask` (changed 2026-11-28 - a built-in that asks the human is
+ * just a slower way to say "not decided"). `ask` is therefore reachable only through a CUSTOM mode.
+ *   Untrusted (0001): everything denies                     (identical in effect to Disabled)
+ *   Read      (0002): READ approve, WRITE + RUNNER deny      (the DEFAULT for new sessions)
+ *   Edit      (0003): READ + WRITE approve, RUNNER deny
+ *   All       (0004): everything approves
+ *   Disabled  (0005): everything denies                     (a mode where no tool may run)
  * Custom modes carry a full 13-key `tools` map; a missing key (or a tool the app does not know - e.g. a tool
- * added by a later version while the mode was saved by an earlier one) reads as `false` = approval required.
+ * added by a later version while the mode was saved by an earlier one) reads as `ask`.
  * Deleting a bound mode falls back to Read at read time (lazy, nothing rewritten).
  *
  * Storage: `<appRoot>/tool-modes.json` (`{ modes: [{ id, name, tools }] }`, custom rows only - built-ins are
@@ -64,13 +77,34 @@ export const TOOL_SUMMARIES: Record<string, string> = {
   runner_download: "Copy files from a runner workspace back into the Project",
 }
 
-/** Per-tool auto-approval map. Missing / unknown keys read as false (approval required) at match time. */
-export type AgentModeTools = Record<string, boolean>
+// ---------------------------------------------------------------------------
+// Permission enum (deny / ask / approve)
+// ---------------------------------------------------------------------------
 
-/** Normalize any input map to a full 13-key map: missing = false, unknown keys ignored. */
+/** Per-tool permission. Unknown or missing values read as `ask` (the conservative default). */
+export type AgentModePermission = "deny" | "ask" | "approve"
+
+/** All three permissions in display order (Deny -> Ask -> Approve). */
+export const AGENT_MODE_PERMISSIONS: readonly AgentModePermission[] = ["deny", "ask", "approve"]
+
+/**
+ * Coerce ANY stored/imported value to a permission. This is the one place legacy data is accepted:
+ * `true` -> approve, `false` -> ask (the old "switch ON = auto-approve" semantics), anything else -> ask.
+ */
+export function toPermission(value: unknown): AgentModePermission {
+  if (value === "deny" || value === "ask" || value === "approve") return value
+  if (value === true) return "approve"
+  if (value === false) return "ask"
+  return "ask"
+}
+
+/** Per-tool permission map. Missing / unknown keys read as `ask` at match time. */
+export type AgentModeTools = Record<string, AgentModePermission>
+
+/** Normalize any input map to a full 13-key map: missing/unknown = ask, unknown tool keys ignored. */
 export function normalizeTools(input: Record<string, unknown> | undefined | null): AgentModeTools {
   const out: AgentModeTools = {}
-  for (const name of ALL_TOOLS) out[name] = input?.[name] === true
+  for (const name of ALL_TOOLS) out[name] = toPermission(input?.[name])
   return out
 }
 
@@ -82,6 +116,7 @@ export const BUILTIN_UNTRUSTED_ID = "00000000-0000-0000-0000-000000000001"
 export const BUILTIN_READ_ID = "00000000-0000-0000-0000-000000000002"
 export const BUILTIN_EDIT_ID = "00000000-0000-0000-0000-000000000003"
 export const BUILTIN_ALL_ID = "00000000-0000-0000-0000-000000000004"
+export const BUILTIN_DISABLED_ID = "00000000-0000-0000-0000-000000000005"
 
 export interface AgentMode {
   id: string
@@ -91,9 +126,13 @@ export interface AgentMode {
   builtin: boolean
 }
 
-function toolsMap(allowed: readonly string[]): AgentModeTools {
+/**
+ * Build a full map for a built-in: listed tools `approve`, every other tool `deny`.
+ * Never `ask` - a built-in has no interactive branch (see the mode list above).
+ */
+function toolsMap(approve: readonly string[]): AgentModeTools {
   const out: AgentModeTools = {}
-  for (const name of ALL_TOOLS) out[name] = allowed.includes(name)
+  for (const name of ALL_TOOLS) out[name] = approve.includes(name) ? "approve" : "deny"
   return out
 }
 
@@ -104,12 +143,17 @@ function builtinModes(): AgentMode[] {
     { id: BUILTIN_READ_ID, name: "Read", tools: toolsMap(READ_TOOLS), builtin: true },
     { id: BUILTIN_EDIT_ID, name: "Edit", tools: toolsMap([...READ_TOOLS, ...WRITE_TOOLS]), builtin: true },
     { id: BUILTIN_ALL_ID, name: "All", tools: toolsMap(ALL_TOOLS), builtin: true },
+    { id: BUILTIN_DISABLED_ID, name: "Disabled", tools: toolsMap([]), builtin: true },
   ]
 }
 
 export function isBuiltinAgentModeId(id: string | null | undefined): boolean {
   return (
-    id === BUILTIN_UNTRUSTED_ID || id === BUILTIN_READ_ID || id === BUILTIN_EDIT_ID || id === BUILTIN_ALL_ID
+    id === BUILTIN_UNTRUSTED_ID ||
+    id === BUILTIN_READ_ID ||
+    id === BUILTIN_EDIT_ID ||
+    id === BUILTIN_ALL_ID ||
+    id === BUILTIN_DISABLED_ID
   )
 }
 
@@ -147,6 +191,7 @@ class AgentModeStore {
       const rows = Array.isArray(raw.modes) ? raw.modes.filter(validRecord) : []
       this.modes = rows
         .filter((r) => !isBuiltinAgentModeId(r.id))
+        // Legacy boolean maps migrate here (true -> approve, false -> ask), unknown -> ask
         .map((r) => ({ id: r.id, name: r.name, tools: normalizeTools(r.tools), builtin: false }))
     } catch {
       this.modes = []
@@ -168,7 +213,7 @@ class AgentModeStore {
     )
   }
 
-  /** Picker / editor order: built-ins pinned first (Untrusted, Read, Edit, All), then customs localeCompare. */
+  /** Picker / editor order: built-ins pinned first (Untrusted, Read, Edit, All, Disabled), then customs localeCompare. */
   list(): AgentMode[] {
     return [...builtinModes(), ...[...this.modes].sort((a, b) => a.name.localeCompare(b.name))]
   }
@@ -184,9 +229,9 @@ class AgentModeStore {
     return this.get(id) ? (id as string) : BUILTIN_READ_ID
   }
 
-  /** The gate: does `tool` auto-approve under this mode? Missing/unknown tool key = false (approval required). */
-  allows(id: string | null | undefined, tool: string): boolean {
-    return this.get(this.effectiveId(id))?.tools?.[tool] === true
+  /** The gate: what may happen to `tool` under this mode? Missing/unknown tool key = ask. */
+  permissionFor(id: string | null | undefined, tool: string): AgentModePermission {
+    return toPermission(this.get(this.effectiveId(id))?.tools?.[tool])
   }
 
   nameTaken(raw: string, exceptId?: string): boolean {
@@ -220,7 +265,7 @@ class AgentModeStore {
     await this.persist()
   }
 
-  /** Replace a custom row's tool map (built-ins are immutable). */
+  /** Replace a custom row's permission map (built-ins are immutable). */
   async setTools(id: string, tools: AgentModeTools): Promise<void> {
     const entry = this.modes.find((m) => m.id === id)
     if (!entry) return

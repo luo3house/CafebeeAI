@@ -1,8 +1,9 @@
 /**
  * toolflow: the per-tool-call user-confirmation bridge (inline on the tool_call card, no dialog). The gate is
- * the AGENT MODE (core/agent-modes.ts): every tool call checks `modeAllows(agentModeId, tool)` first -
- * switch ON = run immediately (no card ever appears), switch OFF = pause on a pending card. The mode is read
- * per call from the conversation binding (a mode switch takes effect on not-yet-executed calls at once).
+ * the AGENT MODE (core/agent-modes.ts), tri-state: every tool call checks `permissionFor(agentModeId, tool)` -
+ * approve = run immediately (no card ever appears), deny = refuse immediately (terminal Rejected card, no
+ * pending item, no notification), ask = pause on a pending card. The mode is read per call from the
+ * conversation binding (a mode switch takes effect on not-yet-executed calls at once).
  * A missing/unknown tool key in a mode reads as OFF (approval required) - the conservative default.
  *
  * Card forms by tool (the pending queue matches by toolCallId to the owning tool card):
@@ -25,8 +26,12 @@ import { kAgentModeStore } from "../core/agent-modes"
 import { notifyHumanWait } from "./notifications"
 import type { ToolCallKind } from "../core/chats"
 
-/** Unified Reject result text for EVERY tool (en-US, model-facing; rule 14) */
-export const USER_REJECTED_ERROR = "The user rejected this request"
+/**
+ * Unified reject result text for EVERY tool (en-US, model-facing; rule 14). One string on purpose: a human
+ * rejection and an agent-mode `deny` must be indistinguishable to the model, so it never reads "the user said
+ * no just now" from an automatic refusal and re-asks.
+ */
+export const USER_REJECTED_ERROR = "This call was rejected"
 
 export type WriteToolName = "write_file" | "edit_file" | "download_file" | "delete_file"
 
@@ -179,8 +184,12 @@ req:
     | Omit<PendingGenericConfirmation, "id" | "createdAt">,
   agentModeId: string
 ): Promise<boolean> {
-  // Agent mode gate: the tool's switch is ON = run immediately, no card (this replaces the old autoApproveWrites toggle)
-  if (kAgentModeStore().allows(agentModeId, req.tool)) return Promise.resolve(true)
+  // Agent mode gate (tri-state, rule 4): approve = run immediately with no card; deny = refuse immediately
+  // (never enters the pending queue and never notifies - nobody is being asked) and the transcript shows the
+  // same terminal Rejected card a human rejection produces; ask = park on the approval card below.
+  const permission = kAgentModeStore().permissionFor(agentModeId, req.tool)
+  if (permission === "approve") return Promise.resolve(true)
+  if (permission === "deny") return Promise.resolve(false)
   return new Promise((resolve) => {
     const item = {
       ...req,
