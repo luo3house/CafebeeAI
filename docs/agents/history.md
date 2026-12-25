@@ -30,6 +30,11 @@ changed and what no longer exists. Guard clauses ("never re-add", "do not fix ba
   are always offered); `runner_id` became required; `build_project` and the WebContainer sandbox tree removed; the
   ~40 MB `runner_download` OOM fixed with windowed bridge primitives.
 - **2026-11-29** - built-in agent modes became view-only (locked editor, Duplicate as the path to a changeable copy).
+- **2026-12-25** - runner env responses (`POST /v1/envs`, `upload`, exec `exit` / `error`) now carry `expires_at`
+  (ISO 8601 UTC, `lastUsedAt + idle_ttl`, a hint only); the app stores the latest value per env and forgets expired
+  records on app-level hooks (app resume, conversation show, runner screen focus, after runner operations; trailing
+  1.5s / max wait 2s debounce). Local forget only - no `/release`, no in-flight exemption, no polling timer; the next
+  tool call creates a fresh empty env. Protocol change is breaking (no back-compat shim, same-commit rule).
 
 ## Retired features
 

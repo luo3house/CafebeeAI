@@ -13,7 +13,7 @@ import { useFocusEffect } from "@react-navigation/native"
 import { IconButton, Text, useTheme } from "react-native-paper"
 import { subscribe } from "valtio"
 import { fs } from "../../../app/app.ui.theme"
-import { liveBinding, runnerflow } from "../../../state/runnerflow"
+import { liveBinding, noteRunnerHook, runnerflow } from "../../../state/runnerflow"
 import type { RunnerRef } from "../../../core/chats"
 import { TagButton } from "../../components/tag-button"
 
@@ -44,6 +44,7 @@ export function RunnerChipStrip({ projectId, convId, onOpenExec, onOpenSummary }
 
   useFocusEffect(
     useCallback(() => {
+      noteRunnerHook()
       computeRef.current()
     }, [])
   )

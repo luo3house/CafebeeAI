@@ -13,12 +13,19 @@
  * must come from the same commit.
  */
 
-/** SSE event names carried inside `data:` lines of an exec stream. */
+/**
+ * SSE event names carried inside `data:` lines of an exec stream.
+ *
+ * `expires_at` (ISO 8601 UTC) is the environment's current idle expiry hint: `lastUsedAt + idle_ttl`. It is the
+ * runner's honest upper bound at the moment the frame is built - LRU eviction or a runner restart can make the env
+ * disappear earlier, and an in-flight command keeps the reaper away longer. The app uses it only to prune its own
+ * stale env records; `env_gone` + manifest replay stays the final truth.
+ */
 export type ExecEvent =
   | { t: "stdout"; b64: string }
   | { t: "stderr"; b64: string }
-  | { t: "exit"; code: number }
-  | { t: "error"; code: ErrorCode; message: string }
+  | { t: "exit"; code: number; expires_at: string }
+  | { t: "error"; code: ErrorCode; message: string; expires_at?: string }
 
 /**
  * Model-facing error taxonomy (en-US). The app translates these codes into sentences; the runner always sends
@@ -81,6 +88,8 @@ export interface HealthResponse {
 /** `/v1/envs` takes no body at all: an environment is just an empty workspace now. */
 export interface CreateEnvResponse {
   env_id: string
+  /** Idle expiry hint, ISO 8601 UTC (`lastUsedAt + idle_ttl`); see `ExecEvent`. */
+  expires_at: string
 }
 
 export interface UploadResponse {
@@ -88,6 +97,8 @@ export interface UploadResponse {
   files: number
   /** Total uncompressed bytes written */
   bytes: number
+  /** Idle expiry hint after this upload, ISO 8601 UTC (`lastUsedAt + idle_ttl`). */
+  expires_at: string
 }
 
 export interface ExecRequest {

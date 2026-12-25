@@ -100,9 +100,9 @@ empty directory, and the model installs whatever the project needs.
 
 ```
 GET  /v1/health                     -> { version, host, uptimeSec, tls }
-POST /v1/envs                       (no body)               -> { env_id }
-POST /v1/envs/:id/upload?path=DIR   (raw zip body)          -> { files, bytes }
-POST /v1/envs/:id/exec              { cmd, timeout_ms? }    -> SSE: stdout/stderr/exit/error
+POST /v1/envs                       (no body)               -> { env_id, expires_at }
+POST /v1/envs/:id/upload?path=DIR   (raw zip body)          -> { files, bytes, expires_at }
+POST /v1/envs/:id/exec              { cmd, timeout_ms? }    -> SSE: stdout/stderr/exit/error (exit/error carry expires_at)
 POST /v1/envs/:id/download          { path }                -> zip stream
 POST /v1/envs/:id/release                                   -> { released: true }   (idempotent)
 ```
@@ -117,6 +117,9 @@ commit.** An old app against a new runner (or the reverse) fails as missing fiel
 
 Hard semantics:
 
+- **`expires_at`** (ISO 8601 UTC) is the idle-expiry hint `lastUsedAt + idle_ttl` at the moment of the response; it is
+  not a guarantee (LRU eviction and restarts can remove the env earlier). Environments are reaped after `idle_ttl_min`
+  minutes idle; one with a command in flight is never reaped.
 - **Closing the connection kills the command** (whole process group). That is how the app's stop/preempt works.
 - **One exec at a time per environment**, queued — so "kill the current command" is unambiguous.
 - **Timeouts kill the whole group.** The app clamps `timeout_ms` to `[10s, 1800s]`; this server clamps again.

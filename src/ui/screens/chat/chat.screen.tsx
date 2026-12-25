@@ -51,6 +51,7 @@ import { StreamIndicator } from "./stream-indicator"
 import { exportConversationPairMarkdown } from "../../../core/import-export"
 import { showToast } from "../../../state/toast"
 import { showNotice } from "../../../state/notice"
+import { noteRunnerHook } from "../../../state/runnerflow"
 import { dialogLiftStyle, useKeyboardLift } from "../../use-keyboard-lift"
 import { useModalInputFocus } from "../../use-modal-input-focus"
 import { kApp } from "../../../app/app"
@@ -169,6 +170,11 @@ export function ChatScreen({ navigation }: NavProps) {
     return () => sub.remove()
   }, [navigation])
 
+  // Conversation switch is a runner-cleanup hook too: prune expired runner env records (debounced).
+  useEffect(() => {
+    noteRunnerHook()
+  }, [projectId, convId])
+
   const refreshConversations = useCallback(async (pid: string) => {
     const briefs = await kChatStore().list(pid)
     if (runtime.currentProjectId !== pid) return
@@ -204,6 +210,7 @@ export function ChatScreen({ navigation }: NavProps) {
     return navigation.addListener("focus", () => {
       void refreshLabel()
       syncVisibleConversation() // the bound conversation is on screen → its notification (if any) is stale
+      noteRunnerHook() // returning to the chat page: prune expired runner env records (debounced)
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
