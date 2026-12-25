@@ -242,6 +242,22 @@ export function setDraft(entry: SessionEntry, text: string): void {
 }
 
 /**
+ * Duplicate a conversation from the list row menu: a resident session hands in its in-memory snapshot (latest,
+ * including not-yet-flushed changes), a non-resident one reads the chat file. Busy sources are rejected by the
+ * caller before this runs. Returns the new conversation; the caller then binds it with markRead (seeds lastReadId).
+ */
+export async function duplicateConversation(projectId: string, convId: string): Promise<Conversation> {
+  const entry = getEntry(projectId, convId)
+  const source = entry
+    ? {
+        conversation: snapshot(entry.conversation) as Conversation,
+        messages: snapshot(entry.messages) as unknown as ChatMessage[],
+      }
+    : await kChatStore().get(projectId, convId)
+  return kChatStore().duplicate(projectId, source)
+}
+
+/**
  * Single entry point for conversation-metadata changes: resident conversations mutate the object via the registry, then persist
  * (prevents a debounced persist from clobbering a rename/binding change with a stale copy); non-resident ones use storage-layer read-modify-write.
  */

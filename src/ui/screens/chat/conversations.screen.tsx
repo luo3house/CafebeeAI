@@ -1,5 +1,7 @@
 /**
- * Conversations page: lists all conversations of the current Project with create/switch/rename/delete (CRUD).
+ * Conversations page: lists all conversations of the current Project with create/switch/rename/duplicate/delete (CRUD).
+ * Duplicate: row menu → busy check (generating / waiting on a confirmation → notice, no dialog) → confirm dialog →
+ * re-check → full deep copy (state/chat.duplicateConversation) → bind the copy (markRead) and goBack.
  * Row badges for multi-session parallelism WIP (priority: Needs attention > Error > Running):
  * - Needs attention = the conversation has a pending tool approval (derived live from toolflow pending, not gated by read state);
  * - Error = the last assistant reply failed and is unread (lastAssistantId ≠ lastReadId from the UI state file;
@@ -16,7 +18,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useFocusEffect } from "@react-navigation/native"
 import { useSnapshot } from "valtio"
 import { runtime } from "../../../state/runtime"
-import { chatSessions, sessionKey, bindConversation, ensureLandingConversationId, updateConversationMeta, releaseConversation } from "../../../state/chat"
+import { chatSessions, sessionKey, getEntry, bindConversation, ensureLandingConversationId, updateConversationMeta, releaseConversation, duplicateConversation } from "../../../state/chat"
 import { kChatStore, type ConversationBrief, type ChatMessage } from "../../../core/chats"
 import { loadProjectUiStates, type ConversationUiState } from "../../../core/ui-state"
 import { toolflow } from "../../../state/toolflow"
@@ -54,6 +56,7 @@ export function ConversationsScreen({ navigation }: Props) {
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameTitle, setRenameTitle] = useState("")
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null)
   const [menuFor, setMenuFor] = useState<string | null>(null)
   const keyboardLift = useKeyboardLift()
   const dlgStyle = dialogLiftStyle(keyboardLift)
@@ -128,6 +131,50 @@ export function ConversationsScreen({ navigation }: Props) {
     await updateConversationMeta(pid, renamingId, { title: target })
     setRenamingId(null)
     await refresh()
+  }
+
+  /** Busy source (generating / waiting on a confirmation) cannot be duplicated: an in-flight turn would be copied half-done */
+  const duplicateBusyBody = (pid: string, convId: string): string | null => {
+    if (toolflow.pending.some((p) => p.projectId === pid && p.convId === convId)) {
+      return "This conversation is waiting for your confirmation. Resolve it first, then duplicate."
+    }
+    if (getEntry(pid, convId)?.streaming) {
+      return "This conversation is still generating. Wait for it to finish or stop it first."
+    }
+    return null
+  }
+
+  /** Row menu → Duplicate: busy check first (no confirm dialog when busy), then a confirm dialog */
+  const openDuplicate = (convId: string) => {
+    const pid = snap.currentProjectId
+    if (!pid) return
+    const busy = duplicateBusyBody(pid, convId)
+    if (busy) {
+      showNotice(busy, { title: "Cannot duplicate" })
+      return
+    }
+    setDuplicatingId(convId)
+  }
+
+  const confirmDuplicate = async () => {
+    const pid = snap.currentProjectId
+    const sourceId = duplicatingId
+    setDuplicatingId(null)
+    if (!pid || !sourceId) return
+    // Re-check: the source may have started generating while the dialog was open
+    const busy = duplicateBusyBody(pid, sourceId)
+    if (busy) {
+      showNotice(busy, { title: "Cannot duplicate" })
+      return
+    }
+    try {
+      const copy = await duplicateConversation(pid, sourceId)
+      await bindConversation(pid, copy.id, { markRead: true })
+      await refresh()
+      navigation.goBack()
+    } catch (err: any) {
+      showNotice(String(err?.message ?? err), { title: "Duplicate failed" })
+    }
   }
 
   const confirmDelete = async () => {
@@ -237,6 +284,14 @@ export function ConversationsScreen({ navigation }: Props) {
                           }}
                         />
                         <Menu.Item
+                          title="Duplicate"
+                          leadingIcon="content-copy"
+                          onPress={() => {
+                            setMenuFor(null)
+                            openDuplicate(conv.id)
+                          }}
+                        />
+                        <Menu.Item
                           title="Delete"
                           leadingIcon="delete-outline"
                           onPress={() => {
@@ -266,6 +321,15 @@ export function ConversationsScreen({ navigation }: Props) {
           </DialogButton>
         </AppDialog.Actions>
       </AppDialog>
+
+      <ConfirmDialog
+        visible={duplicatingId !== null}
+        title="Duplicate conversation"
+        body="Create a copy of this conversation with all its messages?"
+        confirmLabel="Duplicate"
+        onCancel={() => setDuplicatingId(null)}
+        onConfirm={confirmDuplicate}
+      />
 
       <ConfirmDialog
         visible={deletingId !== null}

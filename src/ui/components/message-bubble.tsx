@@ -30,7 +30,9 @@ export interface MessageBubbleCallbacks {
   onOpenFull: (messageId: string) => void
   onExportPair: (messageId: string) => void
   onRegenerate: () => void
+  onRollback: (messageId: string) => void
   onDeleteMessage: (messageId: string) => void
+  onDeleteFromHere: (messageId: string) => void
 }
 
 export const MessageBubble = React.memo(function MessageBubble({
@@ -177,18 +179,46 @@ export const MessageBubble = React.memo(function MessageBubble({
         )
       }
     }
-    items.push(
-      <Menu.Item
-        key="delete"
-        title="Delete message"
-        leadingIcon="delete-outline"
-        titleStyle={{ color: theme.colors.error }}
-        onPress={() => {
-          setMenuVisible(false)
-          callbacks.onDeleteMessage(message.id)
-        }}
-      />
-    )
+    if (isUser) {
+      items.push(
+        <Menu.Item
+          key="rollback"
+          title="Roll back to here"
+          leadingIcon="arrow-u-left-top"
+          onPress={() => {
+            setMenuVisible(false)
+            callbacks.onRollback(message.id)
+          }}
+        />
+      )
+    }
+    if (isUser) {
+      items.push(
+        <Menu.Item
+          key="delete"
+          title="Delete message"
+          leadingIcon="delete-outline"
+          titleStyle={{ color: theme.colors.error }}
+          onPress={() => {
+            setMenuVisible(false)
+            callbacks.onDeleteMessage(message.id)
+          }}
+        />
+      )
+    } else {
+      items.push(
+        <Menu.Item
+          key="delete-from-here"
+          title="Delete from here"
+          leadingIcon="delete-outline"
+          titleStyle={{ color: theme.colors.error }}
+          onPress={() => {
+            setMenuVisible(false)
+            callbacks.onDeleteFromHere(message.id)
+          }}
+        />
+      )
+    }
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [textContent, isUser, isLastAssistant, message.id, callbacks, theme.colors.error])

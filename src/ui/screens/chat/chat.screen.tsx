@@ -22,7 +22,8 @@ import { DrawerActions } from "@react-navigation/native"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useSnapshot } from "valtio"
 import { runtime } from "../../../state/runtime"
-import { chatSessions, sessionKey, getEntry, bindConversation, ensureLandingConversationId, setDraft, updateConversationMeta, persistNow } from "../../../state/chat"
+import { chatSessions, sessionKey, getEntry, bindConversation, ensureLandingConversationId, setDraft, touchLastRead, updateConversationMeta, persistNow } from "../../../state/chat"
+import { flushUiState } from "../../../core/ui-state"
 import { kChatStore, type ChatMessage } from "../../../core/chats"
 import { kProviderRegistry } from "../../../core/providers"
 import { loadConfig } from "../../../core/config"
@@ -33,13 +34,14 @@ import {
   setConversationModel,
 } from "../../../llm/chat"
 import { openModelPicker } from "../../../state/modelpicker"
-import { toolflow } from "../../../state/toolflow"
+import { toolflow, hasPendingWriteFor } from "../../../state/toolflow"
 import { openAnswerViewer } from "../../../state/answer"
 import type { MessageBubbleCallbacks } from "../../components/message-bubble"
 import { AppPressable } from "../../components/app-pressable"
 import { dialogCompact } from "../../components/dialog-compact"
 import { DialogButton } from "../../components/dialog-button"
 import { AppDialog } from "../../components/app-dialog"
+import { ConfirmDialog } from "../../components/confirm-dialog"
 import { ChatInputBar } from "./chat-input-bar"
 import { useScrollToLatest } from "../../use-scroll-to-latest"
 import { MessageList } from "./message-list"
@@ -77,6 +79,8 @@ export function ChatScreen({ navigation }: NavProps) {
   const [moreVisible, setMoreVisible] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [renameText, setRenameText] = useState("")
+  const [pendingRollback, setPendingRollback] = useState<{ messageId: string; deleteCount: number; overwriteDraft: boolean } | null>(null)
+  const [pendingDeleteFromHere, setPendingDeleteFromHere] = useState<{ messageId: string; deleteCount: number } | null>(null)
   const [modelLabel, setModelLabel] = useState<string>("…")
   const [appReady, setAppReady] = useState(false)
 
@@ -164,11 +168,11 @@ export function ChatScreen({ navigation }: NavProps) {
     return () => sub.remove()
   }, [navigation])
 
-  const refreshConversations = async (pid: string) => {
+  const refreshConversations = useCallback(async (pid: string) => {
     const briefs = await kChatStore().list(pid)
     if (runtime.currentProjectId !== pid) return
     runtime.conversations = briefs.map((b) => b.conversation)
-  }
+  }, [])
 
   /** Session-level binding first, fall back to project preference (same order as resolveSendTarget) */
   const refreshLabel = async () => {
@@ -357,6 +361,25 @@ export function ChatScreen({ navigation }: NavProps) {
     navigation.navigate("RunnerSummary", { projectId, convId })
   }
 
+  /** Assistant "Delete from here": truncate from the assistant message (inclusive) to the end of the conversation */
+  const performDeleteFromHere = useCallback(
+    async (messageId: string) => {
+      const entry = getEntry(runtime.currentProjectId, runtime.currentConversationId)
+      if (!entry) return
+      const msgs = entry.messages as ChatMessage[]
+      const idx = msgs.findIndex((m) => m.id === messageId)
+      if (idx === -1) return
+      if (entry.streaming || hasPendingWriteFor(entry.projectId, entry.convId)) return
+      entry.messages = msgs.slice(0, idx)
+      touchLastRead(entry)
+      await persistNow(entry)
+      await flushUiState(entry.projectId, entry.convId)
+      scrollToLatest()
+      void refreshConversations(entry.projectId)
+    },
+    [scrollToLatest, refreshConversations]
+  )
+
   /** Stable callbacks: read fresh from the raw entry inside (never close over messages/snapshot), so MessageBubble memo holds */
   const callbacks = useMemo<MessageBubbleCallbacks>(
     () => ({
@@ -402,6 +425,23 @@ export function ChatScreen({ navigation }: NavProps) {
           showNotice(String(err?.message ?? err), { title: "Regenerate failed" })
         }
       },
+      onRollback: (messageId) => {
+        const entry = getEntry(runtime.currentProjectId, runtime.currentConversationId)
+        if (!entry) return
+        const msgs = entry.messages as ChatMessage[]
+        const idx = msgs.findIndex((m) => m.id === messageId)
+        if (idx === -1) return
+        // Rollback truncates the conversation tail: blocked while the session is busy (streaming or waiting on a card)
+        if (entry.streaming) {
+          showNotice("Stop the current reply first, then try again.", { title: "Cannot roll back" })
+          return
+        }
+        if (hasPendingWriteFor(entry.projectId, entry.convId)) {
+          showNotice("Resolve the pending confirmation first, then try again.", { title: "Cannot roll back" })
+          return
+        }
+        setPendingRollback({ messageId, deleteCount: msgs.length - idx, overwriteDraft: !!entry.draft })
+      },
       onDeleteMessage: async (messageId) => {
         const entry = getEntry(runtime.currentProjectId, runtime.currentConversationId)
         if (!entry) return
@@ -418,9 +458,54 @@ export function ChatScreen({ navigation }: NavProps) {
         entry.messages = next
         await persistNow(entry)
       },
+      onDeleteFromHere: (messageId) => {
+        const entry = getEntry(runtime.currentProjectId, runtime.currentConversationId)
+        if (!entry) return
+        const msgs = entry.messages as ChatMessage[]
+        const idx = msgs.findIndex((m) => m.id === messageId)
+        if (idx === -1) return
+        if (entry.streaming) {
+          showNotice("Stop the current reply first, then try again.", { title: "Cannot delete" })
+          return
+        }
+        if (hasPendingWriteFor(entry.projectId, entry.convId)) {
+          showNotice("Resolve the pending confirmation first, then try again.", { title: "Cannot delete" })
+          return
+        }
+        const deleteCount = msgs.length - idx
+        if (deleteCount <= 1) {
+          void performDeleteFromHere(messageId)
+          return
+        }
+        setPendingDeleteFromHere({ messageId, deleteCount })
+      },
     }),
-    [scrollToLatestDelayed, navigation]
+    [scrollToLatestDelayed, performDeleteFromHere, navigation]
   )
+
+  /** Rollback confirm: truncate from the user question (inclusive), then put its text back into the input box */
+  const confirmRollback = async () => {
+    const pending = pendingRollback
+    setPendingRollback(null)
+    if (!pending) return
+    const entry = getEntry(runtime.currentProjectId, runtime.currentConversationId)
+    if (!entry) return
+    const msgs = entry.messages as ChatMessage[]
+    const idx = msgs.findIndex((m) => m.id === pending.messageId)
+    if (idx === -1) return
+    if (entry.streaming || hasPendingWriteFor(entry.projectId, entry.convId)) return
+    const text = msgs[idx].parts
+      .filter((p) => p.type === "text")
+      .map((p) => (p as { text?: string }).text ?? "")
+      .join("\n")
+    entry.messages = msgs.slice(0, idx)
+    setDraft(entry, text)
+    touchLastRead(entry)
+    await persistNow(entry)
+    await flushUiState(entry.projectId, entry.convId)
+    scrollToLatest()
+    void refreshConversations(entry.projectId)
+  }
 
   if (!appReady) {
     return (
@@ -523,6 +608,38 @@ export function ChatScreen({ navigation }: NavProps) {
           </DialogButton>
         </AppDialog.Actions>
       </AppDialog>
+
+      <ConfirmDialog
+        visible={pendingRollback !== null}
+        title="Roll back to this question?"
+        body={
+          pendingRollback
+            ? `This will delete ${pendingRollback.deleteCount} message${pendingRollback.deleteCount === 1 ? "" : "s"} from here to the end of the conversation and put this question back in the input box. This can't be undone.${pendingRollback.overwriteDraft ? " Your current draft will be replaced." : ""}`
+            : ""
+        }
+        confirmLabel="Roll back"
+        danger
+        onConfirm={() => void confirmRollback()}
+        onCancel={() => setPendingRollback(null)}
+      />
+
+      <ConfirmDialog
+        visible={pendingDeleteFromHere !== null}
+        title="Delete from here?"
+        body={
+          pendingDeleteFromHere
+            ? `This will delete ${pendingDeleteFromHere.deleteCount} messages from here to the end of the conversation. This can't be undone.`
+            : ""
+        }
+        confirmLabel="Delete"
+        danger
+        onConfirm={() => {
+          const pending = pendingDeleteFromHere
+          setPendingDeleteFromHere(null)
+          if (pending) void performDeleteFromHere(pending.messageId)
+        }}
+        onCancel={() => setPendingDeleteFromHere(null)}
+      />
     </KeyboardAvoidingView>
   )
 }
