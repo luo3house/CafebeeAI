@@ -24,7 +24,7 @@
  */
 import React, { useCallback, useState } from "react"
 import { FlatList, RefreshControl, StyleSheet, Text, View } from "react-native"
-import { Card, IconButton, List, Menu, TextInput, useTheme } from "react-native-paper"
+import { Card, IconButton, List, Menu, useTheme } from "react-native-paper"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useFocusEffect } from "@react-navigation/native"
 import { fs, type MD3Theme } from "../../../app/app.ui.theme"
@@ -44,6 +44,7 @@ import { useYamlTransfer } from "../../components/yaml-transfer"
 import { KIND_AGENT_MODE } from "../../../core/transfer"
 import { AppPressable } from "../../components/app-pressable"
 import { AppDialog } from "../../components/app-dialog"
+import { DialogTextInput } from "../../components/dialog-text-input"
 import { ConfirmDialog } from "../../components/confirm-dialog"
 import { dialogCompact } from "../../components/dialog-compact"
 import { DialogButton } from "../../components/dialog-button"
@@ -316,12 +317,12 @@ export function AgentModePickerScreen({ navigation, route }: { navigation: any; 
       <AppDialog visible={naming !== null} onDismiss={() => setNaming(null)} style={dlgStyle}>
         <AppDialog.Title style={dialogCompact.title}>{namingCopy.title}</AppDialog.Title>
         <AppDialog.Content style={dialogCompact.content}>
-          <TextInput
+          <DialogTextInput
             ref={nameInputRef}
             mode="outlined"
             dense
             label={`Name (max ${AGENT_MODE_NAME_MAX})`}
-            value={nameText}
+            defaultValue={nameText}
             onChangeText={setNameText}
             autoCapitalize="none"
             autoCorrect={false}

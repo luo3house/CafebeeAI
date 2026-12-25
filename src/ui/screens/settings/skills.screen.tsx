@@ -8,11 +8,12 @@
  */
 import React, { useCallback, useLayoutEffect, useState } from "react"
 import { FlatList, RefreshControl, StyleSheet, View } from "react-native"
-import { Card, IconButton, List, Menu, Text, TextInput, useTheme } from "react-native-paper"
+import { Card, IconButton, List, Menu, Text, useTheme } from "react-native-paper"
 import { useFocusEffect } from "@react-navigation/native"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { fs } from "../../../app/app.ui.theme"
 import { AppDialog } from "../../components/app-dialog"
+import { DialogTextInput } from "../../components/dialog-text-input"
 import { dialogCompact } from "../../components/dialog-compact"
 import { DialogButton } from "../../components/dialog-button"
 import { ConfirmDialog } from "../../components/confirm-dialog"
@@ -207,7 +208,7 @@ export function SkillsScreen({ navigation }: { navigation: any }) {
       <AppDialog visible={creating} onDismiss={() => setCreating(false)} style={dlgStyle}>
         <AppDialog.Title style={dialogCompact.title}>New skill</AppDialog.Title>
         <AppDialog.Content style={dialogCompact.content}>
-          <TextInput ref={createInputRef} mode="outlined" dense label={`Slash name (letters / digits / - _, max ${SKILL_NAME_MAX})`} value={createName} onChangeText={setCreateName} autoCapitalize="none" autoCorrect={false} />
+          <DialogTextInput ref={createInputRef} mode="outlined" dense label={`Slash name (letters / digits / - _, max ${SKILL_NAME_MAX})`} defaultValue={createName} onChangeText={setCreateName} autoCapitalize="none" autoCorrect={false} />
           <Text style={{ fontSize: fs(theme, 11), color: theme.colors.onSurfaceVariant, marginTop: 6 }}>
             Typing /{createName.trim() || "name"} + a half-width space, or ending the message with /{createName.trim() || "name"}, sends the skill's text instead. Punctuation after the name sends the token literally.
           </Text>
@@ -223,7 +224,7 @@ export function SkillsScreen({ navigation }: { navigation: any }) {
       <AppDialog visible={renaming !== null} onDismiss={() => setRenaming(null)}>
         <AppDialog.Title style={dialogCompact.title}>Rename skill</AppDialog.Title>
         <AppDialog.Content style={dialogCompact.content}>
-          <TextInput ref={renameInputRef} mode="outlined" dense label={`Slash name (max ${SKILL_NAME_MAX})`} value={renameValue} onChangeText={setRenameValue} autoCapitalize="none" autoCorrect={false} />
+          <DialogTextInput ref={renameInputRef} mode="outlined" dense label={`Slash name (max ${SKILL_NAME_MAX})`} defaultValue={renameValue} onChangeText={setRenameValue} autoCapitalize="none" autoCorrect={false} />
         </AppDialog.Content>
         <AppDialog.Actions style={dialogCompact.actions}>
           <DialogButton onPress={() => setRenaming(null)}>Cancel</DialogButton>

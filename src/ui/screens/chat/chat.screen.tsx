@@ -15,7 +15,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { StyleSheet, Text, View, KeyboardAvoidingView, Platform, Clipboard, Keyboard, AppState } from "react-native"
-import { Appbar, IconButton, ActivityIndicator, TextInput, useTheme } from "react-native-paper"
+import { Appbar, IconButton, ActivityIndicator, useTheme } from "react-native-paper"
 import { fs, type MD3Theme } from "../../../app/app.ui.theme"
 import type { FlashListRef } from "@shopify/flash-list"
 import { DrawerActions } from "@react-navigation/native"
@@ -41,6 +41,7 @@ import { AppPressable } from "../../components/app-pressable"
 import { dialogCompact } from "../../components/dialog-compact"
 import { DialogButton } from "../../components/dialog-button"
 import { AppDialog } from "../../components/app-dialog"
+import { DialogTextInput } from "../../components/dialog-text-input"
 import { ConfirmDialog } from "../../components/confirm-dialog"
 import { ChatInputBar } from "./chat-input-bar"
 import { useScrollToLatest } from "../../use-scroll-to-latest"
@@ -597,7 +598,7 @@ export function ChatScreen({ navigation }: NavProps) {
       <AppDialog visible={renaming} onDismiss={() => setRenaming(false)} style={dlgStyle}>
         <AppDialog.Title style={dialogCompact.title}>Rename conversation</AppDialog.Title>
         <AppDialog.Content style={dialogCompact.content}>
-          <TextInput ref={renameInputRef} mode="outlined" dense label="Conversation name" value={renameText} onChangeText={setRenameText} />
+          <DialogTextInput ref={renameInputRef} mode="outlined" dense label="Conversation name" defaultValue={renameText} onChangeText={setRenameText} />
         </AppDialog.Content>
         <AppDialog.Actions style={dialogCompact.actions}>
           <DialogButton onPress={() => setRenaming(false)}>

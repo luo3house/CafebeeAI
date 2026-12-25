@@ -12,10 +12,11 @@
  */
 import React, { useCallback, useState } from "react"
 import { FlatList, RefreshControl, StyleSheet, View } from "react-native"
-import { Card, List, Text, TextInput, useTheme } from "react-native-paper"
+import { Card, List, Text, useTheme } from "react-native-paper"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { fs } from "../../../app/app.ui.theme"
 import { AppDialog } from "../../components/app-dialog"
+import { DialogTextInput } from "../../components/dialog-text-input"
 import { dialogCompact } from "../../components/dialog-compact"
 import { DialogButton } from "../../components/dialog-button"
 import { AppPressable } from "../../components/app-pressable"
@@ -104,12 +105,12 @@ export function SkillHubScreen({ navigation }: { navigation: any }) {
       <AppDialog visible={adding !== null} onDismiss={() => setAdding(null)} style={dlgStyle}>
         <AppDialog.Title style={dialogCompact.title}>Add skill</AppDialog.Title>
         <AppDialog.Content style={dialogCompact.content}>
-          <TextInput
+          <DialogTextInput
             ref={addInputRef}
             mode="outlined"
             dense
             label={`Slash name (letters / digits / - _, max ${SKILL_NAME_MAX})`}
-            value={addName}
+            defaultValue={addName}
             onChangeText={setAddName}
             autoCapitalize="none"
             autoCorrect={false}

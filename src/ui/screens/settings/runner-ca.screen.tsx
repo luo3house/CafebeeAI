@@ -17,11 +17,12 @@
  */
 import React, { useCallback, useLayoutEffect, useState } from "react"
 import { FlatList, RefreshControl, StyleSheet, View } from "react-native"
-import { Card, Divider, IconButton, List, Menu, Text, TextInput, useTheme } from "react-native-paper"
+import { Card, Divider, IconButton, List, Menu, Text, useTheme } from "react-native-paper"
 import { useFocusEffect } from "@react-navigation/native"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { fs } from "../../../app/app.ui.theme"
 import { AppDialog } from "../../components/app-dialog"
+import { DialogTextInput } from "../../components/dialog-text-input"
 import { dialogCompact } from "../../components/dialog-compact"
 import { DialogButton } from "../../components/dialog-button"
 import { ConfirmDialog } from "../../components/confirm-dialog"
@@ -294,12 +295,12 @@ export function RunnerCaScreen({ navigation }: { navigation: any }) {
           <>
             <AppDialog.Title style={dialogCompact.title}>{ca ? "Regenerate runner CA" : "Generate runner CA"}</AppDialog.Title>
             <AppDialog.Content style={dialogCompact.content}>
-              <TextInput
+              <DialogTextInput
                 ref={inputRef}
                 mode="outlined"
                 dense
                 label="Common name"
-                value={caForm.commonName}
+                defaultValue={caForm.commonName}
                 onChangeText={(v) => setCaForm({ commonName: v })}
               />
             </AppDialog.Content>
@@ -322,16 +323,16 @@ export function RunnerCaScreen({ navigation }: { navigation: any }) {
               {leafForm.id ? "Re-issue certificate" : "New certificate"}
             </AppDialog.Title>
             <AppDialog.Content style={dialogCompact.content}>
-              <TextInput
+              <DialogTextInput
                 ref={inputRef}
                 mode="outlined"
                 dense
                 label="Name"
-                value={leafForm.name}
+                defaultValue={leafForm.name}
                 onChangeText={(v) => setLeafForm({ ...leafForm, name: v })}
                 style={styles.field}
               />
-              <TextInput
+              <DialogTextInput
                 mode="outlined"
                 dense
                 label="IP address or hostname"
@@ -339,7 +340,7 @@ export function RunnerCaScreen({ navigation }: { navigation: any }) {
                 autoCapitalize="none"
                 autoCorrect={false}
                 keyboardType="numbers-and-punctuation"
-                value={leafForm.san}
+                defaultValue={leafForm.san}
                 onChangeText={(v) => setLeafForm({ ...leafForm, san: v })}
                 style={styles.field}
               />

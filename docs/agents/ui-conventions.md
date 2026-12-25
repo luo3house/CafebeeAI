@@ -38,7 +38,7 @@
 
 ## Rule 21 — Dialog input auto-focus
 
-**Input fields inside Modal/Dialog uniformly auto-focus with a 300ms delay**: use `useModalInputFocus(visible)` from `src/ui/use-modal-input-focus.ts`, which returns a ref (internally `setTimeout(300)` focus); **do not use `autoFocus`** (it fails on some devices before the entry animation/Portal mount completes).
+**Input fields inside Modal/Dialog uniformly auto-focus with a 300ms delay**: use `useModalInputFocus(visible)` from `src/ui/use-modal-input-focus.ts`, which returns a ref (internally `setTimeout(300)` focus); **do not use `autoFocus`** (it fails on some devices before the entry animation/Portal mount completes). **Every text input inside an `AppDialog` uses `DialogTextInput`** (`src/ui/components/dialog-text-input.tsx`) with `defaultValue` (not `value`) - a controlled Paper `TextInput` inside the Portal breaks Android CJK IME composition (see gotchas).
 
 ## Rule 22 — Reasoning full page header
 

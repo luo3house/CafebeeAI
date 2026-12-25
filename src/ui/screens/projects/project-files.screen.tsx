@@ -8,7 +8,7 @@
  */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { FlatList, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native"
-import { Divider, Icon, IconButton, Menu, TextInput, useTheme } from "react-native-paper"
+import { Divider, Icon, IconButton, Menu, useTheme } from "react-native-paper"
 import { useFocusEffect } from "@react-navigation/native"
 import { fs } from "../../../app/app.ui.theme"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
@@ -30,6 +30,7 @@ import { AppPressable } from "../../components/app-pressable"
 import { CheckRow } from "../../components/option-row"
 import { dialogCompact } from "../../components/dialog-compact"
 import { AppDialog } from "../../components/app-dialog"
+import { DialogTextInput } from "../../components/dialog-text-input"
 import { useExportToDownloads } from "../../components/export-to-downloads"
 import { dialogLiftStyle, useKeyboardLift } from "../../use-keyboard-lift"
 import { useModalInputFocus } from "../../use-modal-input-focus"
@@ -478,7 +479,7 @@ export function ProjectFilesScreen({ navigation, route }: Props) {
           <AppDialog visible={renaming !== null} onDismiss={() => setRenaming(null)} style={dlgStyle}>
             <AppDialog.Title style={dialogCompact.title}>Rename</AppDialog.Title>
             <AppDialog.Content style={dialogCompact.content}>
-              <TextInput ref={renameInputRef} mode="outlined" dense label="Name" value={renameText} onChangeText={setRenameText} />
+              <DialogTextInput ref={renameInputRef} mode="outlined" dense label="Name" defaultValue={renameText} onChangeText={setRenameText} />
             </AppDialog.Content>
             <AppDialog.Actions style={dialogCompact.actions}>
               <DialogButton onPress={() => setRenaming(null)}>Cancel</DialogButton>
@@ -491,7 +492,7 @@ export function ProjectFilesScreen({ navigation, route }: Props) {
           <AppDialog visible={mkdirDlg} onDismiss={() => setMkdirDlg(false)} style={dlgStyle}>
             <AppDialog.Title style={dialogCompact.title}>New folder</AppDialog.Title>
             <AppDialog.Content style={dialogCompact.content}>
-              <TextInput ref={dirInputRef} mode="outlined" dense label="Folder name" value={dirName} onChangeText={setDirName} />
+              <DialogTextInput ref={dirInputRef} mode="outlined" dense label="Folder name" defaultValue={dirName} onChangeText={setDirName} />
             </AppDialog.Content>
             <AppDialog.Actions style={dialogCompact.actions}>
               <DialogButton onPress={() => setMkdirDlg(false)}>Cancel</DialogButton>

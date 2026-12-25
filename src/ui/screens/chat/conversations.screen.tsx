@@ -12,7 +12,7 @@
  */
 import React, { useCallback, useLayoutEffect, useState } from "react"
 import { FlatList, RefreshControl, StyleSheet, Text, View } from "react-native"
-import { Card, Icon, IconButton, List, Menu, TextInput, useTheme } from "react-native-paper"
+import { Card, Icon, IconButton, List, Menu, useTheme } from "react-native-paper"
 import { fs, type MD3Theme } from "../../../app/app.ui.theme"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useFocusEffect } from "@react-navigation/native"
@@ -29,6 +29,7 @@ import { AppPressable } from "../../components/app-pressable"
 import { dialogCompact } from "../../components/dialog-compact"
 import { DialogButton } from "../../components/dialog-button"
 import { AppDialog } from "../../components/app-dialog"
+import { DialogTextInput } from "../../components/dialog-text-input"
 import { dialogLiftStyle, useKeyboardLift } from "../../use-keyboard-lift"
 import { useModalInputFocus } from "../../use-modal-input-focus"
 import type { RootStackParamList } from "../../../app/app.ui.navigator"
@@ -312,7 +313,7 @@ export function ConversationsScreen({ navigation }: Props) {
       <AppDialog visible={renamingId !== null} onDismiss={() => setRenamingId(null)} style={dlgStyle}>
         <AppDialog.Title style={dialogCompact.title}>Rename conversation</AppDialog.Title>
         <AppDialog.Content style={dialogCompact.content}>
-          <TextInput ref={renameInputRef} mode="outlined" dense label="Conversation name" value={renameTitle} onChangeText={setRenameTitle} />
+          <DialogTextInput ref={renameInputRef} mode="outlined" dense label="Conversation name" defaultValue={renameTitle} onChangeText={setRenameTitle} />
         </AppDialog.Content>
         <AppDialog.Actions style={dialogCompact.actions}>
           <DialogButton onPress={() => setRenamingId(null)}>Cancel</DialogButton>
