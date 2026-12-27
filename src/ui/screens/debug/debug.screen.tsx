@@ -14,6 +14,8 @@ import { ScrollView, StyleSheet, Text, View } from "react-native"
 import { useTheme } from "react-native-paper"
 import { fs } from "../../../app/app.ui.theme"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
+import type { NativeStackScreenProps } from "@react-navigation/native-stack"
+import type { RootStackParamList } from "../../../app/app.ui.navigator"
 import { showNotice } from "../../../state/notice"
 import { showToast } from "../../../state/toast"
 import { TagButton } from "../../components/tag-button"
@@ -311,12 +313,28 @@ const TOOL_CARD_DEMOS: ToolCardDemo[] = [
   },
 ]
 
-export function DebugScreen() {
+type Props = NativeStackScreenProps<RootStackParamList, "Debug">
+
+export function DebugScreen({ navigation }: Props) {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={{ padding: 12, paddingBottom: insets.bottom + 12 }}>
+      <View style={[styles.table, styles.entryTable, { borderColor: theme.colors.outlineVariant }]}>
+        <View style={[styles.row, { borderBottomWidth: hairline, borderColor: theme.colors.outlineVariant }]}>
+          <View style={[styles.titleCell, { borderRightWidth: hairline, borderColor: theme.colors.outlineVariant }]}>
+            <Text style={[styles.cellLabel, { color: theme.colors.onSurface, fontSize: fs(theme, 13), lineHeight: fs(theme, 17) }]} numberOfLines={2}>
+              Chat simulator
+            </Text>
+          </View>
+          <View style={styles.contentCell}>
+            <View style={styles.btnRow}>
+              <TagButton label="Open" onPress={() => navigation.navigate("ChatSimulator")} />
+            </View>
+          </View>
+        </View>
+      </View>
       <NotificationDemoSection />
       <GitDemoSection />
       <ZipDemoSection />
@@ -384,6 +402,7 @@ export function DebugScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   table: { borderTopWidth: hairline, borderLeftWidth: hairline },
+  entryTable: { marginBottom: 12 },
   row: { flexDirection: "row", minHeight: 56 },
   titleCell: { width: "30%", justifyContent: "center", padding: 8 },
   contentCell: { flex: 1, justifyContent: "center", padding: 6 },

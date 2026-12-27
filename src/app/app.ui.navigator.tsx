@@ -48,6 +48,7 @@ import { RunnerCaScreen } from "../ui/screens/settings/runner-ca.screen"
 import { RunnerSummaryScreen } from "../ui/screens/chat/runner-summary.screen"
 import { RunnerCliScreen } from "../ui/screens/chat/runner-cli.screen"
 import { DebugScreen } from "../ui/screens/debug/debug.screen"
+import { ChatSimulatorScreen } from "../ui/screens/debug/chat-simulator.screen"
 import { GitControlScreen } from "../ui/screens/git/git-control.screen"
 import { GitRemoteScreen } from "../ui/screens/git/git-remote.screen"
 import { GitCloneScreen } from "../ui/screens/git/git-clone.screen"
@@ -96,6 +97,7 @@ export type RootStackParamList = {
   RunnerSummary: { projectId: string; convId: string }
   RunnerCli: { projectId: string; convId: string }
   Debug: undefined
+  ChatSimulator: undefined
   GitControl: { projectId: string }
   GitRemote: { projectId: string }
   GitClone: { projectId: string }
@@ -221,6 +223,7 @@ export function RootNavigator() {
         <Stack.Screen name="RunnerSummary" component={RunnerSummaryScreen} options={{ title: "Runner Summary" }} />
         <Stack.Screen name="RunnerCli" component={RunnerCliScreen} options={{ title: "Runner CLI" }} />
         <Stack.Screen name="Debug" component={DebugScreen} options={{ title: "Debug" }} />
+        <Stack.Screen name="ChatSimulator" component={ChatSimulatorScreen} options={{ title: "Chat Simulator" }} />
         <Stack.Screen name="GitControl" component={GitControlScreen} options={{ title: "Git" }} />
         <Stack.Screen name="GitRemote" component={GitRemoteScreen} options={{ title: "Remote" }} />
         <Stack.Screen name="GitClone" component={GitCloneScreen} options={{ title: "Git Clone" }} />
