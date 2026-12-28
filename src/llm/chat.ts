@@ -30,6 +30,7 @@ import {
   type WireTool,
 } from "./openai-client"
 import { buildTools, type ToolDef } from "./tools"
+import { flushUiState } from "../core/ui-state"
 import {
   ensureEntry,
   getEntry,
@@ -40,6 +41,8 @@ import {
   touchLastRead,
   turnHandle,
   updateConversationMeta,
+  hasFollowUps,
+  takeFollowUps,
   type SessionEntry,
 } from "../state/chat"
 import { openModelPicker } from "../state/modelpicker"
@@ -218,6 +221,10 @@ function parseToolArgs(raw: string): Record<string, unknown> {
 
 function isAbortError(err: any): boolean {
   return err?.name === "AbortError" || /abort/i.test(String(err?.message ?? err))
+}
+
+function newMessageId(): string {
+  return `m_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
 }
 
 /**
@@ -404,8 +411,8 @@ export async function runAssistantTurn(
   entry.stopped = false
   entry.error = null
 
-  const assistant: ChatMessage = {
-    id: `m_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
+  let assistant: ChatMessage = {
+    id: newMessageId(),
     role: "assistant",
     parts: [],
     createdAt: Date.now(),
@@ -437,7 +444,8 @@ export async function runAssistantTurn(
 
   // Tool parts are pushed into assistant.parts in arrival order (streaming and final order stay identical, preventing card position jumps when generation ends);
   // the map only holds references to those same objects; status/result mutate in place and cloneAssistant carries them out on each flush.
-  const toolParts = new Map<string, MessagePartToolCall>()
+  // Both `assistant` and `toolParts` reset per segment when a queued follow-up splits the turn (rule 24).
+  let toolParts = new Map<string, MessagePartToolCall>()
   const ensureToolPart = (id: string, name: string): MessagePartToolCall => {
     let part = toolParts.get(id)
     if (!part) {
@@ -480,17 +488,68 @@ export async function runAssistantTurn(
   const toolsByName = new Map<string, ToolDef>(tools.map((t) => [t.name, t] as const))
   // Project AGENTS.md is read ONCE at turn start (shared by every model request / in-place resend - stable context within the turn; rule 37)
   const agentsMd = await readProjectAgentsMd(projectId)
+  // Rule 41 auto-nudge budget: counted across the whole turn chain, never reset by a follow-up split (rule 24)
+  let nudgesUsed = 0
 
-  /** The complete multi-step tool loop for one turn; failures are classified at the turn wrap-up. Every model
-   * request goes through sendModelRequest (in-place resends against the same `wire` - tools are never replayed). */
-  const consumeOnce = async (): Promise<"done" | "stopped" | "steps_exceeded"> => {
-    const wire: WireMessage[] = [
-      // AGENTS.md injection sits before the system prompt - network layer only, never part of opts.messages/history
-      ...(agentsMd ? [projectAgentsWireMessage(agentsMd)] : []),
-      { role: "system", content: substituteVars(system?.trim() ? system : DEFAULT_SYSTEM_PROMPT) },
-      ...toWireMessages(opts.messages),
-    ]
-    let nudgesUsed = 0
+  /** Wire seed shared by every segment (AGENTS.md + system + full history replay) - a rebuild after a follow-up split
+   *  therefore yields exactly what Regenerate would replay (rule 24). */
+  const buildWire = (): WireMessage[] => [
+    // AGENTS.md injection sits before the system prompt - network layer only, never part of opts.messages/history
+    ...(agentsMd ? [projectAgentsWireMessage(agentsMd)] : []),
+    { role: "system", content: substituteVars(system?.trim() ? system : DEFAULT_SYSTEM_PROMPT) },
+    ...toWireMessages(entry.messages as ChatMessage[]),
+  ]
+
+  /** Build the merged user message for a batch of queued follow-ups (rule 24): raw entries joined by a blank line,
+   *  skill sweep (rule 36) once over the whole string; null when the expanded text is blank. */
+  const buildFollowUpUser = (items: string[]): ChatMessage | null => {
+    const finalText = expandSkillsAtSend(items.join("\n\n"), (lower) => kSkillStore().contentFor(lower)).trim()
+    if (!finalText) return null
+    return {
+      id: newMessageId(),
+      role: "user",
+      parts: [{ type: "text", text: finalText }],
+      createdAt: Date.now(),
+      state: "done",
+    }
+  }
+
+  /**
+   * Follow-up boundary (rule 24): freeze the current streaming assistant as `done` (no extra marker - it renders
+   * like any finished assistant), append the merged user message to history, open a fresh streaming assistant for
+   * the next segment, and persist history + UI state (the queue was taken synchronously by the caller BEFORE this,
+   * so a crash between the two awaits can at worst re-show a follow-up, never lose it).
+   * Returns the appended user message (callers push its text into an incremental wire), or null when blank.
+   */
+  const splitForFollowUps = async (items: string[]): Promise<ChatMessage | null> => {
+    const user = buildFollowUpUser(items)
+    if (!user) return null
+    assistant.state = "done"
+    const doneAssistant = cloneAssistant()
+    const next: ChatMessage = {
+      id: newMessageId(),
+      role: "assistant",
+      parts: [],
+      createdAt: Date.now(),
+      state: "streaming",
+    }
+    const rest = (entry.messages as ChatMessage[]).filter((m) => m.id !== assistant.id)
+    entry.messages = [...rest, doneAssistant, user, next]
+    assistant = next
+    toolParts = new Map<string, MessagePartToolCall>()
+    lastFlush = 0
+    await persistNow(entry)
+    await flushUiState(entry.projectId, entry.convId)
+    return user
+  }
+
+  /** The complete multi-step tool loop for one segment; failures are classified at the turn wrap-up. Every model
+   * request goes through sendModelRequest (in-place resends against the same `wire` - tools are never replayed).
+   * Returns "follow_up" when the segment ended normally with queued follow-ups split in (the outer loop starts
+   * another segment against a rebuilt wire, rule 24). */
+  const consumeOnce = async (): Promise<"done" | "stopped" | "steps_exceeded" | "follow_up"> => {
+    if (entry.stopped || myTurn !== handle.seq) return "stopped"
+    let wire: WireMessage[] = buildWire()
 
     /**
      * One model request = up to MAX_SENDS sends of the SAME `wire` (tool results already live there, so a resend
@@ -579,7 +638,16 @@ export async function runAssistantTurn(
       const calls: AccumulatedToolCall[] = outcome.toolCalls
       if (calls.length === 0) {
         // Visible text and/or reasoning is present (sendModelRequest already judged the silent cases):
-        // this response answers.
+        // this response answers. Rule 24: if follow-ups were queued while it ran, split (assistant done +
+        // user + fresh streaming assistant), persist, and start the next segment on a rebuilt wire.
+        if (myTurn !== handle.seq || entry.stopped) return "stopped"
+        if (hasFollowUps(entry)) {
+          const items = takeFollowUps(entry)
+          if (items.length > 0) {
+            const split = await splitForFollowUps(items)
+            if (split) return "follow_up"
+          }
+        }
         return "done"
       }
 
@@ -650,6 +718,21 @@ export async function runAssistantTurn(
         wire.push({ role: "tool", tool_call_id: call.id, content: resultContent })
         flushUI()
       }
+
+      // Rule 24: the batch's tool results are all in `wire` - inject the queued follow-ups (merged into ONE user
+      // message) and continue this same segment. The queue is taken synchronously BEFORE the split so the
+      // persist + UI-state flush inside it runs history-first.
+      if (myTurn !== handle.seq || entry.stopped) return "stopped"
+      if (hasFollowUps(entry)) {
+        const items = takeFollowUps(entry)
+        if (items.length > 0) {
+          const split = await splitForFollowUps(items)
+          if (split) {
+            wire.push({ role: "user", content: toWireMessages([split])[0]?.content ?? "" })
+            if (entry.stopped || myTurn !== handle.seq) return "stopped"
+          }
+        }
+      }
     }
 
     // Step limit reached: the last response's tool calls were executed and their results are in parts. This is
@@ -664,12 +747,18 @@ export async function runAssistantTurn(
   try {
     // One turn = one run of the tool loop: per-request resends happen inside consumeOnce (same `wire`, no tool
     // replay), so there is no whole-turn retry that clears parts and re-runs the tool chain.
-    const res = await consumeOnce()
-    if (res === "steps_exceeded") {
-      lastError = new Error("Exceeded max steps")
-      finalKind = "error"
-    } else {
-      finalKind = res
+    // Rule 24: a normal finish with queued follow-ups yields "follow_up" - the split already froze the finished
+    // assistant, appended the user message and opened the next streaming assistant; run the next segment.
+    for (;;) {
+      const res = await consumeOnce()
+      if (res === "follow_up") continue
+      if (res === "steps_exceeded") {
+        lastError = new Error("Exceeded max steps")
+        finalKind = "error"
+      } else {
+        finalKind = res
+      }
+      break
     }
   } catch (err: any) {
     console.log("[chat] turn failed:", err?.name, String(err?.message ?? err))
@@ -757,6 +846,25 @@ export async function sendUserMessage(
 
   const msg: ChatMessage = {
     id: `m_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
+    role: "user",
+    parts: [],
+    createdAt: Date.now(),
+    state: "done",
+  }
+  for (const att of attachments ?? []) {
+    msg.parts.push({ type: "attachment", name: att.name, content: att.content })
+  }
+  if (finalText) msg.parts.push({ type: "text", text: finalText })
+  if (msg.parts.length === 0) return
+
+  // Rule 24: leftover queued follow-ups ride along with the next explicit send - queue first, new text after
+  // (each raw entry is a paragraph; the merged string still runs through the single rule-36 sweep above).
+  const queued = takeFollowUps(entry)
+  const rawCombined = queued.length > 0 ? [...queued, text].filter((s) => s.trim().length > 0).join("\n\n") : text
+  const finalText = expandSkillsAtSend(rawCombined, (lower) => kSkillStore().contentFor(lower)).trim()
+
+  const msg: ChatMessage = {
+    id: newMessageId(),
     role: "user",
     parts: [],
     createdAt: Date.now(),

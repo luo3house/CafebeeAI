@@ -27,6 +27,8 @@ export interface SessionEntry {
   messages: ChatMessage[]
   /** Input-box draft (cleared on send, debounced to a separate file) */
   draft: string
+  /** Queued follow-ups (raw text, arrival order; rule 24) - mirrored to followUpStore and the UI-state file */
+  followUps: string[]
   streaming: boolean
   stopped: boolean
   error: string | null
@@ -43,6 +45,12 @@ export const chatSessions = proxy<Record<string, SessionEntry>>({})
  * for the registry semantics (UI-state restore / send path read it as raw data), draftStore is the render source.
  */
 export const draftStore = proxy<Record<string, string>>({})
+
+/**
+ * Low-frequency follow-up queue slice (sessionKey -> string[]): FollowUpStrip (and ChatScreen's send/resume checks)
+ * subscribe here, mirroring draftStore - the streaming flush path never wakes the chat shell.
+ */
+export const followUpStore = proxy<Record<string, string[]>>({})
 
 /** Proxy-reference table of loaded entries (module-internal, avoids repeated unwrapping) */
 const entries = new Map<string, SessionEntry>()
@@ -181,6 +189,7 @@ function dropEntry(entry: SessionEntry): void {
   entries.delete(key)
   turnHandles.delete(key)
   delete draftStore[key]
+  delete followUpStore[key]
   const timer = persistTimers.get(key)
   if (timer) {
     clearTimeout(timer)
@@ -241,6 +250,40 @@ export function setDraft(entry: SessionEntry, text: string): void {
   updateUiState(entry.projectId, entry.convId, { draft: text })
 }
 
+/** Replace the follow-up queue (raw text array; always a fresh array), mirroring to followUpStore + the UI-state file */
+export function setFollowUps(entry: SessionEntry, items: string[]): void {
+  const next = items.slice()
+  entry.followUps = next
+  followUpStore[sessionKey(entry.projectId, entry.convId)] = next
+  updateUiState(entry.projectId, entry.convId, { followUps: next })
+}
+
+/** Queue one follow-up (raw text, not trimmed - `/name ` keeps its U+0020 submit-marker; blank input is refused) */
+export function addFollowUp(entry: SessionEntry, text: string): boolean {
+  if (!text.trim()) return false
+  setFollowUps(entry, [...(entry.followUps as string[]), text])
+  return true
+}
+
+/** Remove one queued follow-up by index (no confirmation) */
+export function removeFollowUp(entry: SessionEntry, index: number): void {
+  const items = entry.followUps as string[]
+  if (index < 0 || index >= items.length) return
+  setFollowUps(entry, items.filter((_, i) => i !== index))
+}
+
+/** Take (and clear) the whole queue synchronously - the turn runner reads it at a boundary, the sender at send */
+export function takeFollowUps(entry: SessionEntry): string[] {
+  const items = (entry.followUps as string[]).slice()
+  if (items.length > 0) setFollowUps(entry, [])
+  return items
+}
+
+/** Whether this entry currently has queued follow-ups (raw read, never subscribes) */
+export function hasFollowUps(entry: SessionEntry): boolean {
+  return (entry.followUps as string[]).length > 0
+}
+
 /**
  * Duplicate a conversation from the list row menu: a resident session hands in its in-memory snapshot (latest,
  * including not-yet-flushed changes), a non-resident one reads the chat file. Busy sources are rejected by the
@@ -292,12 +335,14 @@ export async function ensureEntry(projectId: string, convId: string): Promise<Se
     loadUiState(projectId, convId),
   ])
   const draft = ui.draft
+  const followUps = ui.followUps
   const created: SessionEntry = {
     projectId,
     convId,
     conversation,
     messages,
     draft,
+    followUps,
     streaming: false,
     stopped: false,
     error: null,
@@ -308,6 +353,7 @@ export async function ensureEntry(projectId: string, convId: string): Promise<Se
   const entry = chatSessions[key]!
   entries.set(key, entry)
   draftStore[key] = draft
+  followUpStore[key] = followUps.slice()
   touch(entry)
   evictIfNeeded()
   return entry
