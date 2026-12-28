@@ -41,7 +41,7 @@ import {
   touchLastRead,
   turnHandle,
   updateConversationMeta,
-  hasFollowUps,
+  peekFollowUps,
   takeFollowUps,
   type SessionEntry,
 } from "../state/chat"
@@ -517,8 +517,10 @@ export async function runAssistantTurn(
   /**
    * Follow-up boundary (rule 24): freeze the current streaming assistant as `done` (no extra marker - it renders
    * like any finished assistant), append the merged user message to history, open a fresh streaming assistant for
-   * the next segment, and persist history + UI state (the queue was taken synchronously by the caller BEFORE this,
-   * so a crash between the two awaits can at worst re-show a follow-up, never lose it).
+   * the next segment, persist HISTORY FIRST, then take the leading entries from the queue and flush UI state.
+   * Peeking instead of taking up front keeps the queue on disk if the app dies before the history write lands
+   * (at worst a follow-up is re-shown after restart, never lost), and only the entries this split consumed are
+   * removed (follow-ups appended while the write was in flight survive for the next boundary).
    * Returns the appended user message (callers push its text into an incremental wire), or null when blank.
    */
   const splitForFollowUps = async (items: string[]): Promise<ChatMessage | null> => {
@@ -539,6 +541,7 @@ export async function runAssistantTurn(
     toolParts = new Map<string, MessagePartToolCall>()
     lastFlush = 0
     await persistNow(entry)
+    takeFollowUps(entry, items)
     await flushUiState(entry.projectId, entry.convId)
     return user
   }
@@ -641,12 +644,10 @@ export async function runAssistantTurn(
         // this response answers. Rule 24: if follow-ups were queued while it ran, split (assistant done +
         // user + fresh streaming assistant), persist, and start the next segment on a rebuilt wire.
         if (myTurn !== handle.seq || entry.stopped) return "stopped"
-        if (hasFollowUps(entry)) {
-          const items = takeFollowUps(entry)
-          if (items.length > 0) {
-            const split = await splitForFollowUps(items)
-            if (split) return "follow_up"
-          }
+        const pending = peekFollowUps(entry)
+        if (pending.length > 0) {
+          const split = await splitForFollowUps(pending)
+          if (split) return "follow_up"
         }
         return "done"
       }
@@ -720,17 +721,15 @@ export async function runAssistantTurn(
       }
 
       // Rule 24: the batch's tool results are all in `wire` - inject the queued follow-ups (merged into ONE user
-      // message) and continue this same segment. The queue is taken synchronously BEFORE the split so the
-      // persist + UI-state flush inside it runs history-first.
+      // message) and continue this same segment. splitForFollowUps persists the history first and only then
+      // takes the consumed queue entries + flushes UI state, so a crash can at worst re-show them.
       if (myTurn !== handle.seq || entry.stopped) return "stopped"
-      if (hasFollowUps(entry)) {
-        const items = takeFollowUps(entry)
-        if (items.length > 0) {
-          const split = await splitForFollowUps(items)
-          if (split) {
-            wire.push({ role: "user", content: toWireMessages([split])[0]?.content ?? "" })
-            if (entry.stopped || myTurn !== handle.seq) return "stopped"
-          }
+      const pending = peekFollowUps(entry)
+      if (pending.length > 0) {
+        const split = await splitForFollowUps(pending)
+        if (split) {
+          wire.push({ role: "user", content: toWireMessages([split])[0]?.content ?? "" })
+          if (entry.stopped || myTurn !== handle.seq) return "stopped"
         }
       }
     }
@@ -835,6 +834,13 @@ export async function sendUserMessage(
     if (!(await abandonWaitingTurn(entry))) return
   }
 
+  // Rule 24: leftover queued follow-ups ride along with the next explicit send - queue first, new text after
+  // (each raw entry is a paragraph; the merged string still runs through the single rule-36 sweep below).
+  // Peek without clearing so a blank expansion never swallows the queue; the queue is only taken once the
+  // outgoing message is known to carry parts.
+  const queued = peekFollowUps(entry)
+  const rawCombined = queued.length > 0 ? [...queued, text].filter((s) => s.trim().length > 0).join("\n\n") : text
+
   // Skill send-time sweep (rule 36, the ONLY expansion point): a slash token expands when its name run is followed by
   // a half-width space (the submit-marker) or ends the raw message; anything else - punctuation, CJK, newline - is
   // sent literally. The sweep runs on the RAW text (the caller must not trim first: the trailing submit-marker space
@@ -842,25 +848,6 @@ export async function sendUserMessage(
   // then trimmed as a whole (the trailing marker space leaves no dangling whitespace) and that is what lands in the
   // message record (bubble/model/export); the draft itself is never rewritten and inserted bodies are never rescanned
   // (no cascade).
-  const finalText = expandSkillsAtSend(text, (lower) => kSkillStore().contentFor(lower)).trim()
-
-  const msg: ChatMessage = {
-    id: `m_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
-    role: "user",
-    parts: [],
-    createdAt: Date.now(),
-    state: "done",
-  }
-  for (const att of attachments ?? []) {
-    msg.parts.push({ type: "attachment", name: att.name, content: att.content })
-  }
-  if (finalText) msg.parts.push({ type: "text", text: finalText })
-  if (msg.parts.length === 0) return
-
-  // Rule 24: leftover queued follow-ups ride along with the next explicit send - queue first, new text after
-  // (each raw entry is a paragraph; the merged string still runs through the single rule-36 sweep above).
-  const queued = takeFollowUps(entry)
-  const rawCombined = queued.length > 0 ? [...queued, text].filter((s) => s.trim().length > 0).join("\n\n") : text
   const finalText = expandSkillsAtSend(rawCombined, (lower) => kSkillStore().contentFor(lower)).trim()
 
   const msg: ChatMessage = {
@@ -880,6 +867,13 @@ export async function sendUserMessage(
   // Sending = explicit presence: mark read
   touchLastRead(entry)
   await persistNow(entry)
+  // History first, then clear the merged queue entries (only the ones this send consumed - anything queued
+  // while the write was in flight stays) + flush UI state (a crash before the write can at worst re-show
+  // the follow-ups, never lose them).
+  if (queued.length > 0) {
+    takeFollowUps(entry, queued)
+    await flushUiState(entry.projectId, entry.convId)
+  }
 
   const target = await resolveSendTarget(entry)
   if (!target) return

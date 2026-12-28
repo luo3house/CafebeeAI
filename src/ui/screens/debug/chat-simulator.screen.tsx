@@ -126,6 +126,11 @@ export function ChatSimulatorScreen() {
 
   const onStop = useCallback(() => setLoadingOn(false), [])
 
+  // Debug sandbox has no real queue: mimic the append action by clearing the draft
+  const onAppend = useCallback(() => {
+    draftStore[SANDBOX_KEY] = ""
+  }, [])
+
   const onSend = useCallback(
     (raw: string) => {
       if (!raw.trim()) return
@@ -246,6 +251,7 @@ export function ChatSimulatorScreen() {
           onExpand={NOOP}
           onSend={onSend}
           onStop={onStop}
+          onAppend={onAppend}
         />
       </View>
     </KeyboardAvoidingView>

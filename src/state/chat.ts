@@ -272,11 +272,24 @@ export function removeFollowUp(entry: SessionEntry, index: number): void {
   setFollowUps(entry, items.filter((_, i) => i !== index))
 }
 
-/** Take (and clear) the whole queue synchronously - the turn runner reads it at a boundary, the sender at send */
-export function takeFollowUps(entry: SessionEntry): string[] {
-  const items = (entry.followUps as string[]).slice()
-  if (items.length > 0) setFollowUps(entry, [])
-  return items
+/** Snapshot the queue without clearing it (callers peek, build the merged message, persist history first, then take) */
+export function peekFollowUps(entry: SessionEntry): string[] {
+  return (entry.followUps as string[]).slice()
+}
+
+/** Take (and clear) the whole queue, or just the leading entries matching `consumed` (default: all). */
+export function takeFollowUps(entry: SessionEntry, consumed?: string[]): string[] {
+  const current = (entry.followUps as string[]).slice()
+  if (!consumed) {
+    if (current.length > 0) setFollowUps(entry, [])
+    return current
+  }
+  // Remove exactly the leading entries the caller consumed; anything queued or deleted while the
+  // history write was in flight stays in the queue.
+  let n = 0
+  while (n < consumed.length && n < current.length && current[n] === consumed[n]) n++
+  if (n > 0) setFollowUps(entry, current.slice(n))
+  return current.slice(0, n)
 }
 
 /** Whether this entry currently has queued follow-ups (raw read, never subscribes) */
@@ -335,7 +348,8 @@ export async function ensureEntry(projectId: string, convId: string): Promise<Se
     loadUiState(projectId, convId),
   ])
   const draft = ui.draft
-  const followUps = ui.followUps
+  // Copy: the loaded UI-state object is cached in ui-state's memory map and must never share the entry's array
+  const followUps = ui.followUps.slice()
   const created: SessionEntry = {
     projectId,
     convId,

@@ -22,7 +22,7 @@ import { DrawerActions } from "@react-navigation/native"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useSnapshot } from "valtio"
 import { runtime } from "../../../state/runtime"
-import { chatSessions, sessionKey, getEntry, bindConversation, ensureLandingConversationId, setDraft, touchLastRead, updateConversationMeta, persistNow } from "../../../state/chat"
+import { chatSessions, sessionKey, getEntry, bindConversation, ensureLandingConversationId, setDraft, touchLastRead, updateConversationMeta, persistNow, addFollowUp, hasFollowUps } from "../../../state/chat"
 import { flushUiState } from "../../../core/ui-state"
 import { kChatStore, type ChatMessage } from "../../../core/chats"
 import { kProviderRegistry } from "../../../core/providers"
@@ -61,6 +61,7 @@ import { consumeInitialNotificationTap, onNotificationTap, syncVisibleConversati
 import { openNotificationTarget } from "../../../state/notification-nav"
 import { SkillHintStrip } from "./skill-hint-strip"
 import { RunnerChipStrip } from "./runner-chip-strip"
+import { FollowUpStrip } from "./follow-up-strip"
 import type { AppNavigation } from "../../../app/app.ui.navigator"
 
 type NavProps = { navigation: AppNavigation }
@@ -336,12 +337,15 @@ export function ChatScreen({ navigation }: NavProps) {
   ]
 
   const onSend = async (text: string) => {
-    // trim only for the empty check - sendUserMessage gets the RAW text so its skill sweep (rule 36) sees the
-    // trailing U+0020 submit-marker and an end-of-message `/name` intact (it trims the expanded result itself)
-    if (!text.trim() || !projectId || !convId) return
+    // Not gated on the draft text alone: with queued follow-ups an empty input is a valid send (rule 24 -
+    // sendUserMessage merges the queue; in humanWait that is still a preempt). trim only for the empty check -
+    // sendUserMessage gets the RAW text so its skill sweep (rule 36) sees the trailing U+0020 submit-marker and
+    // an end-of-message `/name` intact (it trims the expanded result itself).
+    if (!projectId || !convId) return
     if (streaming && !humanWait) return
     const entry = getEntry(projectId, convId)
     if (!entry) return
+    if (!text.trim() && !hasFollowUps(entry)) return
     setMoreVisible(false)
     setDraft(entry, "")
     try { Keyboard.dismiss() } catch {}
@@ -353,6 +357,17 @@ export function ChatScreen({ navigation }: NavProps) {
     } catch (err: any) {
       showNotice(String(err?.message ?? err), { title: "Send failed" })
     }
+  }
+
+  /** Rule 24: queue the raw draft as a follow-up (streaming only) - clears the draft, keeps the keyboard, no scroll */
+  const onAppend = (text: string) => {
+    if (!projectId || !convId) return
+    if (!streaming || humanWait) return
+    const entry = getEntry(projectId, convId)
+    if (!entry) return
+    if (!addFollowUp(entry, text)) return
+    setMoreVisible(false)
+    setDraft(entry, "")
   }
 
   const onStop = () => {
@@ -576,6 +591,7 @@ export function ChatScreen({ navigation }: NavProps) {
         <View pointerEvents="none" style={styles.indicatorFloat}>
           <StreamIndicator streaming={streaming} humanWait={humanWait} />
         </View>
+        <FollowUpStrip projectId={projectId ?? ""} convId={convId ?? ""} />
         <ChatInputBar
           key={convId ?? "none"}
           draftKey={boundSessionKey}
@@ -598,6 +614,7 @@ export function ChatScreen({ navigation }: NavProps) {
           }}
           onSend={onSend}
           onStop={onStop}
+          onAppend={onAppend}
         />
         {moreVisible ? <InputMorePanel items={moreItems} /> : null}
       </View>

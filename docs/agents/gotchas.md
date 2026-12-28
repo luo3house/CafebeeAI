@@ -158,7 +158,7 @@ the outer View (style side) never hit-tests - only the inner Pressable, which wr
 
 ### High-frequency UI state gets its own small file
 
-drafts/read marks go to `project-meta/<id>/ui/conversation_<convId>.json` (800ms debounce, never in the export zip, never in the chat history file); deleting a conversation cascades `removeUiState`; deleting a project drops `dropProjectUiStates` (in memory).
+drafts/read marks/queued follow-ups go to `project-meta/<id>/ui/conversation_<convId>.json` (800ms debounce, never in the export zip, never in the chat history file); deleting a conversation cascades `removeUiState`; deleting a project drops `dropProjectUiStates` (in memory). `ensureEntry` must `.slice()` the loaded `followUps` array - the UI-state memory cache shares its object with the loader and the entry must never alias it.
 
 ### ChatScreen auto-binding paths = not explicit user entry
 

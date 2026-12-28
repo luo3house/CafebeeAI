@@ -104,7 +104,7 @@ iOS: <Library>/Application Support/cafebeeai/     Android: <filesDir>/cafebeeai/
 │   └── <uuid-nodashes-lowercase>/
 │       ├── config.yaml            # kind: v1/config (preferences / git / static_fs)
 │       ├── chats/<uuid>.json      # one file per conversation (conversation + messages), atomic writes
-│       └── ui/conversation_<uuid>.json  # draft + lastReadId; high-frequency small writes, never in exports
+│       └── ui/conversation_<uuid>.json  # draft + lastReadId + followUps (queued follow-ups, rule 24); high-frequency small writes, never in exports
 └── projects/
     └── <uuid-nodashes-lowercase>/     # default project = all-zero uuid (cannot be deleted/renamed, "Default")
         └── <user files...>            # PURE user files - no app state lives here
