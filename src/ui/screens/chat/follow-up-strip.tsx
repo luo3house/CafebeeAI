@@ -2,13 +2,18 @@
  * Follow-up queue strip (rule 24): queued follow-ups of the bound conversation, rendered as the first child of
  * ChatScreen's inputWrap (above ChatInputBar and below the StreamIndicator float, which sits at inputWrap's top
  * edge). Self-subscribing leaf FC on followUpStore (mirroring draftStore / SkillHintStrip) so the chat shell stays
- * off the queue's render path. One truncated line per entry in arrival order, with copy (content-copy ->
- * Clipboard + "Copied" toast) and delete (delete-outline, immediate, NO confirm dialog). Zero height when empty;
- * capped at ~3 rows with inner vertical scrolling; keyboardShouldPersistTaps="handled" so taps land while typing.
+ * off the queue's render path. One truncated line per entry in arrival order: a non-interactive leading
+ * `email-send-outline` (16, onSurfaceVariant) in a ROW_HEIGHT square box - symmetrical with the right-hand
+ * 32dp IconButton boxes (wrap padding 8 + button padding 8 = 16 visible inset on both edges; `forward-to-inbox-outline`
+ * does not exist in the bundled MaterialCommunityIcons glyphmap, `email-send-outline` does) - then copy
+ * (content-copy -> Clipboard + "Copied" toast) and delete (delete-outline, immediate, NO confirm dialog).
+ * Zero height when empty; capped at ~3 rows with inner vertical scrolling. Keyboard stays untouched: taps land
+ * and the IME stays open via keyboardShouldPersistTaps="always" and focusable={false} on the IconButtons (Paper's
+ * default focusable steals TextInput focus on Android and collapses the keyboard).
  */
 import React from "react"
 import { Clipboard, ScrollView, StyleSheet, Text, View } from "react-native"
-import { IconButton, useTheme } from "react-native-paper"
+import { Icon, IconButton, useTheme } from "react-native-paper"
 import { useSnapshot } from "valtio"
 import { fs } from "../../../app/app.ui.theme"
 import { followUpStore, getEntry, removeFollowUp, sessionKey } from "../../../state/chat"
@@ -27,9 +32,12 @@ export function FollowUpStrip({ projectId, convId }: { projectId: string; convId
 
   return (
     <View style={styles.wrap}>
-      <ScrollView style={{ maxHeight: ROW_HEIGHT * MAX_VISIBLE_ROWS }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+      <ScrollView style={{ maxHeight: ROW_HEIGHT * MAX_VISIBLE_ROWS }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="always">
         {items.map((text, idx) => (
           <View key={idx} style={styles.row}>
+            <View style={styles.lead} accessible={false}>
+              <Icon source="email-send-outline" size={16} color={theme.colors.onSurfaceVariant} />
+            </View>
             <Text numberOfLines={1} style={[styles.text, { color: theme.colors.onSurface, fontSize: fs(theme, 13), lineHeight: fs(theme, 18) }]}>
               {text}
             </Text>
@@ -37,6 +45,7 @@ export function FollowUpStrip({ projectId, convId }: { projectId: string; convId
               icon="content-copy"
               size={16}
               style={styles.icon}
+              focusable={false}
               accessibilityLabel="Copy follow-up"
               onPress={() => {
                 Clipboard.setString(text)
@@ -47,6 +56,7 @@ export function FollowUpStrip({ projectId, convId }: { projectId: string; convId
               icon="delete-outline"
               size={16}
               style={styles.icon}
+              focusable={false}
               accessibilityLabel="Delete follow-up"
               onPress={() => {
                 const entry = getEntry(projectId, convId)
@@ -63,6 +73,7 @@ export function FollowUpStrip({ projectId, convId }: { projectId: string; convId
 const styles = StyleSheet.create({
   wrap: { paddingHorizontal: 8, paddingTop: 2, paddingBottom: 2 },
   row: { flexDirection: "row", alignItems: "center", gap: 2, minHeight: ROW_HEIGHT },
+  lead: { width: ROW_HEIGHT, height: ROW_HEIGHT, alignItems: "center", justifyContent: "center" },
   text: { flex: 1 },
   icon: { margin: 0 },
 })

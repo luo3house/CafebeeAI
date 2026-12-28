@@ -348,7 +348,7 @@ export function ChatScreen({ navigation }: NavProps) {
     if (!text.trim() && !hasFollowUps(entry)) return
     setMoreVisible(false)
     setDraft(entry, "")
-    try { Keyboard.dismiss() } catch {}
+    // Keyboard is left untouched on send (neither dismissed nor forced open) - rule 24
     try {
       const turn = sendUserMessage(projectId, convId, text)
       scrollToLatestDelayed()

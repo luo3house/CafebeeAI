@@ -5,6 +5,9 @@
  * button becomes `playlist-plus` ("Append follow-up") and queues the raw draft as a follow-up instead of stopping;
  * an empty draft still shows `stop`. `send-plus` does not exist in the bundled MaterialCommunityIcons glyphmap
  * (verified), `playlist-plus` does. While waiting on a human (`humanWait`) the button stays `send` (send = preempt).
+ * The send/stop/append button carries focusable={false}: Paper IconButton forwards it to TouchableRipple -> RN
+ * Pressable (focusable defaults to true), and a focusable button steals focus from the TextInput on Android,
+ * collapsing the IME - sends and appends must leave the keyboard exactly as the user left it.
  * The bottom safe-area inset is handled by the parent container (ChatScreen's inputWrap) so the "+" panel can be inserted below the input bar.
  * The field does not use Paper TextInput: outlined mode hardcodes minHeight 56 in its internal labelContainer (TextInputOutlined.tsx, kept even without a label),
  * which adds extra vertical whitespace beyond what contentStyle defines and cannot be overridden via props (passing height locks the multiline auto-grow).
@@ -182,6 +185,7 @@ export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, mor
             icon={canAppend ? "playlist-plus" : showStop ? "stop" : "send"}
             size={22}
             style={styles.icon}
+            focusable={false}
             accessibilityLabel={canAppend ? "Append follow-up" : undefined}
             onPress={canAppend ? () => onAppend(value) : showStop ? onStop : () => onSend(value)}
           />

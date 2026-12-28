@@ -152,6 +152,10 @@ a streaming message can also be caught by "entering a conversation"; if a non-te
 
 if the pending card's "tap body for preview + inline approve/reject" were built as one pressable card containing the buttons, parent/child gestures fight (RN's responder favors the child, but double-delivery/event-swallowing is unreliable across devices) - keep the preview touch area and the button row **side by side as layers**, with the buttons independent outside.
 
+### Paper `IconButton` is focusable by default and collapses the Android keyboard
+
+Paper's `IconButton` spreads its `...rest` onto `TouchableRipple` -> RN `Pressable`, where `focusable` defaults to `true` (`Pressable.js`: `focusable: focusable !== false`; Android `ReactViewManager.setFocusable(true)` sets `view.isFocusable = true` and installs the click listener). Tapping such a button while a `TextInput` is focused takes focus away and the soft keyboard collapses. If a button must not disturb the IME (chat send/stop/append, FollowUpStrip copy/delete), pass `focusable={false}` and never call `Keyboard.dismiss()` in its handler. A `ScrollView` in between also closes the keyboard unless `keyboardShouldPersistTaps="always"` (`"handled"` only keeps it open when a child handles the tap - blank row space still dismisses). The `+` panel toggle and expand button deliberately still dismiss; do not add `focusable={false}` there.
+
 ### AppPressable's style prop is a NON-interactive frame
 
 the outer View (style side) never hit-tests - only the inner Pressable, which wraps `children`, receives touches. Putting the tappable element's size as `style=` while the sole child is a small Text shrinks the touch area to the glyph (the roundel 'hard to tap' bug). A fixed-size tap target must pass its sized View as a CHILD; hitSlop only pads that child's box. For the input-bar prompt roundel: `<AppPressable hitSlop={8}><View badge><Text initial/></View></AppPressable>`.
