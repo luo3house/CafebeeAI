@@ -1,6 +1,7 @@
 /**
- * Conversation runner strip (rule 42): one horizontal row of environment chips between the message list and the
- * input area (same slot family as the skill hint strip; zero height when there is nothing to show). The data is the
+ * Conversation runner strip (rule 42): one horizontal row of environment chips at the top of ChatScreen's
+ * `inputGroup` (above the skill hint strip and the input bar; zero height when there is nothing to show; the
+ * StreamIndicator floats above the whole `inputGroup`, so it never overlaps this strip). The data is the
  * CONVERSATION'S IN-MEMORY LIVE ENVIRONMENT only (2026-11-28 rework) - typically 0 or 1 chip, the first six
  * characters of the environment id - and nothing historical: the tool parts' `runnerRef` is ToolDetail display only
  * and is never scanned here. Chip tap = the Runner CLI for this conversation's environment; the gear at the right

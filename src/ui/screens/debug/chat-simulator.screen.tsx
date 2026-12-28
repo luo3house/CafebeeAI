@@ -225,20 +225,20 @@ export function ChatSimulatorScreen() {
         )}
       </ScrollView>
 
-      <RunnerChipStrip
-        projectId={SANDBOX_PROJECT_ID}
-        convId={SANDBOX_CONV_ID}
-        onOpenExec={NOOP}
-        onOpenSummary={NOOP}
-        debugBinding={runnerOn ? FAKE_RUNNER : null}
-      />
-
-      <SkillHintStrip draftKey={SANDBOX_KEY} onComplete={onCompleteSkill} debugSkillNames={skillOn ? FAKE_SKILLS : []} />
-
-      <View style={[styles.inputWrap, { marginBottom: keyboardLift, paddingBottom: insets.bottom }]}>
+      {/* Same inputGroup structure as ChatScreen: the indicator floats at the top edge of the whole
+          bottom block (strips included), never over a chip strip. */}
+      <View style={[styles.inputGroup, { marginBottom: keyboardLift, paddingBottom: insets.bottom }]}>
         <View pointerEvents="none" style={styles.indicatorFloat}>
           <StreamIndicator streaming={loadingOn} humanWait={false} />
         </View>
+        <RunnerChipStrip
+          projectId={SANDBOX_PROJECT_ID}
+          convId={SANDBOX_CONV_ID}
+          onOpenExec={NOOP}
+          onOpenSummary={NOOP}
+          debugBinding={runnerOn ? FAKE_RUNNER : null}
+        />
+        <SkillHintStrip draftKey={SANDBOX_KEY} onComplete={onCompleteSkill} debugSkillNames={skillOn ? FAKE_SKILLS : []} />
         <ChatInputBar
           draftKey={SANDBOX_KEY}
           onChangeText={onChangeDraft}
@@ -269,7 +269,7 @@ const styles = StyleSheet.create({
   messagesContent: { paddingVertical: 8 },
   emptyContent: { flexGrow: 1, justifyContent: "center", alignItems: "center", padding: 24 },
   emptyText: { fontSize: 14, textAlign: "center" },
-  inputWrap: { width: "100%" },
+  inputGroup: { width: "100%" },
   indicatorFloat: {
     position: "absolute",
     left: 0,

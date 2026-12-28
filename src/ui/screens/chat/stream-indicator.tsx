@@ -1,5 +1,7 @@
 /**
- * Floating request-status indicator above the input bar: shown only while a request is active (streaming), full width, no rounded corners.
+ * Floating request-status indicator above the whole bottom input group (runner strip + skill strip + follow-up strip + input bar +
+ * "+" panel): anchored inside `inputGroup` at `bottom:"100%"`, shown only while a request is active (streaming), full width, no rounded corners.
+ * It is the ONE "request in progress" status surface - the streaming assistant bubble no longer renders a "Generating…" line.
  * Background is a react-native-linear-gradient native vertical gradient (top = transparent → bottom = solid page background color):
  * both ends use the same RGB varying only alpha (transparent is transparent black, a direct gradient would look muddy); the bottom joins the input area seamlessly, the top fades into the message list.
  * Depends on react-native-linear-gradient@3.x (Fabric new-architecture codegen component, matching newArchEnabled=true).

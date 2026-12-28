@@ -6,7 +6,7 @@ certificate CN/SAN encoding and DER parsing in `core/runner-tls.ts` therefore us
 
 ### RN `fetch` has no streaming response body
 
-SSE streaming must go through XHR. Implementation: `src/llm/openai-client.ts` uses `XMLHttpRequest` reading `responseText` incrementally (`slice(processed)` once readyState>=3). `responseText` is already a decoded string, so the hand-written SSE line parser eats it directly - **no TextDecoder/ReadableStream/TextDecoderStream polyfills of any kind are needed**. **Do not use `react-native-sse`**: it (1) hardcodes `Accept: text/event-stream` / `Cache-Control: no-cache` / `X-Requested-With: XMLHttpRequest` (some gateways reject on these, ending the response immediately with no data); (2) after DONE auto-reconnects every 5s via `_pollAgain` = infinite retry (repeated POSTs mean repeated billing/generation); (3) never dispatches a close event on normal completion -> the stream never closes -> the UI sticks on "Generating…" until the 120s timeout.
+SSE streaming must go through XHR. Implementation: `src/llm/openai-client.ts` uses `XMLHttpRequest` reading `responseText` incrementally (`slice(processed)` once readyState>=3). `responseText` is already a decoded string, so the hand-written SSE line parser eats it directly - **no TextDecoder/ReadableStream/TextDecoderStream polyfills of any kind are needed**. **Do not use `react-native-sse`**: it (1) hardcodes `Accept: text/event-stream` / `Cache-Control: no-cache` / `X-Requested-With: XMLHttpRequest` (some gateways reject on these, ending the response immediately with no data); (2) after DONE auto-reconnects every 5s via `_pollAgain` = infinite retry (repeated POSTs mean repeated billing/generation); (3) never dispatches a close event on normal completion -> the stream never closes -> the UI sticks in the streaming state (`StreamIndicator` spinning) until the 120s timeout.
 
 ### Request headers align with the POC (`main_fetch_chat_completions.js`)
 
@@ -36,7 +36,7 @@ the cut points of XHR `slice(processed)` are unrelated to line boundaries, so yo
 
 `delta.tool_calls[]` aggregate by `index` - the first chunk carries `id` + `function.name`, and `function.arguments` concatenate piece by piece (**mid-stream it is incomplete JSON and must not be parsed early**; parse as a whole only after the stream ends); reasoning comes from `delta.reasoning_content` (also tolerate `delta.reasoning`). Multi-step loop cap `MAX_STEPS = 2000` (`chat.ts`; long reasoning / runner workflows run many steps); exhausting the steps ends the turn with the `Exceeded max steps` error record — never a silent completion.
 
-### Streaming fallback (prevents the UI from sticking on "Generating…")
+### Streaming fallback (prevents the UI from sticking in the streaming state)
 
 **timeouts only bite HTTP requests, never the flow** - the watchdog was pushed down into openai-client as a request-level `idleTimeout` (default 120s; each `resetIdle` fires on received bytes; when it triggers, call `fail(LLMIdleTimeoutError)` first and only then `xhr.abort()` - the order must not be reversed, to prevent AbortError/network errors from pre-empting the settle into the wrong error classification). LLMIdleTimeoutError is classified as a retryable network error and is resent within the per-request `MAX_SENDS` budget (never resent if the failed send already streamed data); tool execution / card confirmations / approval waits have no timers whatsoever (waiting on a human is legitimate, even overnight); the turn-orchestration layer sets no watchdog. `turnHandle(projectId, convId)` generation counters prevent stale turns in the **same session** from overwriting state; turns in different sessions never interfere. Non-2xx HTTP lands in `LLMHttpError.status` (408/429/5xx retryable, other 4xx not retryable); an empty stream (no parseable chunk and no content) throws "empty response" into the capped retries.
 
@@ -85,7 +85,7 @@ before writing a snapshot array back into the proxy (e.g. `entry.messages = next
 
 ### Streaming updates must swap item references (valtio + FlashList)
 
-`assistant` is a raw object and stream mutations bypass the proxy; valtio caches snapshots by raw reference + FlashList memoizes cells by item identity => merely doing `messages=[...messages]` (item references unchanged) means the UI never refreshes (stuck on "Generating…", incremental text invisible). `flushUI` / turn finalization in `chat.ts` use `replaceAssistant` (clone a new object from raw to replace the same-id item).
+`assistant` is a raw object and stream mutations bypass the proxy; valtio caches snapshots by raw reference + FlashList memoizes cells by item identity => merely doing `messages=[...messages]` (item references unchanged) means the UI never refreshes (stuck on the streaming state, incremental text invisible). `flushUI` / turn finalization in `chat.ts` use `replaceAssistant` (clone a new object from raw to replace the same-id item).
 
 ### blob-util `mv` is not atomic and a fixed tmp name causes collisions
 
@@ -168,9 +168,9 @@ drafts/read marks/queued follow-ups go to `project-meta/<id>/ui/conversation_<co
 
 project-switch landings, cold-start landings, and post-delete fallbacks all use `markRead:false`, and after `await list/create` but before `bindConversation` you must re-check `runtime.currentProjectId` (a project-switch race could re-bind the old project's conversation and swallow its badges).
 
-### "streaming" means a turn in flight, not "Generating…"
+### "streaming" means a turn in flight, not the "Request in progress…" indicator
 
-while waiting for human approval (pending card / pending form), `entry.streaming` stays true and the message `state` stays `"streaming"` - that is the data basis for preemption/stop gating, LRU pinning, and the list's fallback "Running" badge, and **it must not be changed for display purposes**; the display layer must branch on `humanWait`/`waitingHuman`: while waiting, the bubble shows "Reply complete" (footer rendered, no "Generating…" badge) and the input bar keeps the send icon - never map streaming to "Generating…" UI in one shot.
+while waiting for human approval (pending card / pending form), `entry.streaming` stays true and the message `state` stays `"streaming"` - that is the data basis for preemption/stop gating, LRU pinning, and the list's fallback "Running" badge, and **it must not be changed for display purposes**; the display layer must branch on `humanWait`/`waitingHuman`: while waiting, the bubble shows "Reply complete" (footer rendered, no in-progress placeholder content) and the input bar keeps the send icon, and the floating `StreamIndicator` hides (the card is the status) - never map streaming to the indicator in one shot. The bubble's streaming placeholder is blank on purpose (rule 12); the indicator is the only visible in-progress status.
 
 ### Keyboard avoidance is centralized in `src/ui/use-keyboard-lift.ts`
 

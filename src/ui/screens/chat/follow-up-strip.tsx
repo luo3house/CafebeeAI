@@ -1,7 +1,7 @@
 /**
- * Follow-up queue strip (rule 24): queued follow-ups of the bound conversation, rendered as the first child of
- * ChatScreen's inputWrap (above ChatInputBar and below the StreamIndicator float, which sits at inputWrap's top
- * edge). Self-subscribing leaf FC on followUpStore (mirroring draftStore / SkillHintStrip) so the chat shell stays
+ * Follow-up queue strip (rule 24): queued follow-ups of the bound conversation, rendered inside ChatScreen's
+ * `inputGroup` directly above ChatInputBar and below the runner/skill strips (the StreamIndicator floats at the
+ * top edge of the WHOLE `inputGroup`, above every strip). Self-subscribing leaf FC on followUpStore (mirroring draftStore / SkillHintStrip) so the chat shell stays
  * off the queue's render path. One truncated line per entry in arrival order: a non-interactive leading
  * `email-send-outline` (16, onSurfaceVariant) in a ROW_HEIGHT square box - symmetrical with the right-hand
  * 32dp IconButton boxes (wrap padding 8 + button padding 8 = 16 visible inset on both edges; `forward-to-inbox-outline`

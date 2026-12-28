@@ -30,6 +30,11 @@ changed and what no longer exists. Guard clauses ("never re-add", "do not fix ba
   are always offered); `runner_id` became required; `build_project` and the WebContainer sandbox tree removed; the
   ~40 MB `runner_download` OOM fixed with windowed bridge primitives.
 - **2026-11-29** - built-in agent modes became view-only (locked editor, Duplicate as the path to a changeable copy).
+- **2026-12-28** - the chat bottom block became ONE `inputGroup` (runner strip + skill strip + follow-up strip +
+  input bar + `+` panel) and the floating `StreamIndicator` now anchors at its top edge, so it no longer overlaps
+  a chip strip (rule 24); the streaming assistant bubble's visible "Generating…" line was removed and replaced by
+  a fixed-height blank placeholder (icon + text at `opacity: 0`, rule 12) - the indicator is the single
+  in-progress status surface.
 - **2026-12-25** - runner env responses (`POST /v1/envs`, `upload`, exec `exit` / `error`) now carry `expires_at`
   (ISO 8601 UTC, `lastUsedAt + idle_ttl`, a hint only); the app stores the latest value per env and forgets expired
   records on app-level hooks (app resume, conversation show, runner screen focus, after runner operations; trailing

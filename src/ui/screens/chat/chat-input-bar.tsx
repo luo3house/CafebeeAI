@@ -8,7 +8,7 @@
  * The send/stop/append button carries focusable={false}: Paper IconButton forwards it to TouchableRipple -> RN
  * Pressable (focusable defaults to true), and a focusable button steals focus from the TextInput on Android,
  * collapsing the IME - sends and appends must leave the keyboard exactly as the user left it.
- * The bottom safe-area inset is handled by the parent container (ChatScreen's inputWrap) so the "+" panel can be inserted below the input bar.
+ * The bottom safe-area inset is handled by the parent container (ChatScreen's inputGroup, which wraps the strips and the "+" panel) so the "+" panel can be inserted below the input bar.
  * The field does not use Paper TextInput: outlined mode hardcodes minHeight 56 in its internal labelContainer (TextInputOutlined.tsx, kept even without a label),
  * which adds extra vertical whitespace beyond what contentStyle defines and cannot be overridden via props (passing height locks the multiline auto-grow).
  * Instead we replicate the MD3 filled look with a native TextInput: surfaceVariant fill + 4px corner radius, no bottom indicator line (no underline on focus).

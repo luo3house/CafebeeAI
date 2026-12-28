@@ -578,19 +578,19 @@ export function ChatScreen({ navigation }: NavProps) {
         listRef={listRef}
       />
 
-      <RunnerChipStrip
-        projectId={projectId ?? ""}
-        convId={convId ?? ""}
-        onOpenExec={openRunnerExec}
-        onOpenSummary={openRunnerSummary}
-      />
-
-      <SkillHintStrip draftKey={boundSessionKey} onComplete={onCompleteSkill} />
-
-      <View style={[styles.inputWrap, { marginBottom: keyboardLift, paddingBottom: insets.bottom }]}>
+      {/* Bottom input group (rule 24): RunnerChipStrip + SkillHintStrip + FollowUpStrip + ChatInputBar +
+          InputMorePanel form ONE anchored block; StreamIndicator floats at its top edge (bottom:"100%"). */}
+      <View style={[styles.inputGroup, { marginBottom: keyboardLift, paddingBottom: insets.bottom }]}>
         <View pointerEvents="none" style={styles.indicatorFloat}>
           <StreamIndicator streaming={streaming} humanWait={humanWait} />
         </View>
+        <RunnerChipStrip
+          projectId={projectId ?? ""}
+          convId={convId ?? ""}
+          onOpenExec={openRunnerExec}
+          onOpenSummary={openRunnerSummary}
+        />
+        <SkillHintStrip draftKey={boundSessionKey} onComplete={onCompleteSkill} />
         <FollowUpStrip projectId={projectId ?? ""} convId={convId ?? ""} />
         <ChatInputBar
           key={convId ?? "none"}
@@ -707,7 +707,7 @@ const styles = StyleSheet.create({
   modelText: { fontSize: 11, flex: 1 },
   modelCog: { margin: 0, padding: 0 },
   convHint: { fontSize: 11 },
-  inputWrap: { width: "100%" },
+  inputGroup: { width: "100%" },
   indicatorFloat: {
     position: "absolute",
     left: 0,

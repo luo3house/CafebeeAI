@@ -8,8 +8,10 @@
  * left of the small (11) "Reply complete" text); the body text area responds to no taps (avoids fighting text
  * selection/scrolling), the menu is opened only through the footer row.
  * The footer is not rendered while streaming over the network / executing tools (that row is reserved for future
- * tok/s, counters and similar information); while waiting on a human it presents as "Reply complete" (no
- * "Generating…" badge — the pending-confirmation/pending-form card is itself the status).
+ * tok/s, counters and similar information); while streaming over the network the bubble keeps a fixed-height
+ * blank status placeholder (icon and empty text at opacity 0 - the "Generating…" copy is gone, the floating
+ * StreamIndicator above the input group is the single status surface); while waiting on a human it presents
+ * as "Reply complete" (the pending-confirmation/pending-form card is itself the status).
  * The user menu uses Menu coordinate anchoring (the long-press point pageX/pageY; the Portal is unaffected by the
  * FlashList inverted mirror).
  * All Markdown on the chat page has selectable disabled: user bubbles so the long press isn't hijacked by text
@@ -46,7 +48,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   isLastAssistant: boolean
   /** Whether this is the newest message: pending-confirmation tool cards show their action buttons only on the newest record */
   interactive?: boolean
-  /** Waiting on a human (card pending confirmation / form pending fill): the badge presents as "Reply complete" instead of "Generating…", and the input bar always stays in send state */
+  /** Waiting on a human (card pending confirmation / form pending fill): the footer presents as "Reply complete", and the input bar always stays in send state */
   waitingHuman?: boolean
   callbacks: MessageBubbleCallbacks
 }) {
@@ -100,10 +102,13 @@ export const MessageBubble = React.memo(function MessageBubble({
 
   const statusBadge = () => {
     if (!isUser && message.state === "streaming" && !waitingHuman) {
+      // Fixed-height blank placeholder: the "Generating…" copy was removed (the floating StreamIndicator above
+      // the input group is the single status surface). The icon stays laid out at opacity 0, so the bubble
+      // height never jumps while streaming.
       return (
-        <View style={[styles.inlineRow, { marginTop: 4 }]}>
+        <View style={[styles.inlineRow, styles.blankStatusRow, { marginTop: 4, height: fs(theme, 16) }]}>
           <Icon source="progress-clock" size={14} color={theme.colors.onSurfaceVariant} />
-          <Text style={{ color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 12) }}>Generating…</Text>
+          <Text style={{ color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 12), lineHeight: fs(theme, 16) }} />
         </View>
       )
     }
@@ -321,6 +326,9 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
+  },
+  blankStatusRow: {
+    opacity: 0,
   },
   attachment: {
     borderRadius: 8,
