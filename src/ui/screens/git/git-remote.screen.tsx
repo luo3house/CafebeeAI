@@ -15,7 +15,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context"
 import type { RootStackParamList } from "../../../app/app.ui.navigator"
 import { fs } from "../../../app/app.ui.theme"
 import { ConfirmDialog } from "../../components/confirm-dialog"
-import { useKeyboardLift } from "../../use-keyboard-lift"
+import { keyboardScrollMargin, useKeyboardLift } from "../../use-keyboard-lift"
 import { showNotice } from "../../../state/notice"
 import { showToast } from "../../../state/toast"
 import { getSetup, saveSetup, deleteRemote } from "../../../core/git"
@@ -124,7 +124,7 @@ export function GitRemoteScreen({ navigation, route }: Props) {
 
   return (
     <>
-      <View style={{ flex: 1, marginBottom: keyboardLift }} pointerEvents="box-none">
+      <View style={{ flex: 1, marginBottom: keyboardScrollMargin(keyboardLift) }} pointerEvents="box-none">
         <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.content, { paddingBottom: 24 + insets.bottom }]} keyboardShouldPersistTaps="handled">
           <Text style={[styles.help, { color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 12) }]}>
             {

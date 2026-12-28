@@ -1,7 +1,14 @@
 /**
  * Chat bottom input bar: the TextInput only handles typing; the left "+" panel toggle (shows a close icon when expanded)
  * and the right send/stop button are separate Views.
- * The bottom safe-area inset is handled by the parent container (ChatScreen's inputWrap) so the "+" panel can be inserted below the input bar.
+ * Append state (rule 24): while network streaming (streaming && !humanWait) with a non-blank draft, the right-hand
+ * button becomes `playlist-plus` ("Append follow-up") and queues the raw draft as a follow-up instead of stopping;
+ * an empty draft still shows `stop`. `send-plus` does not exist in the bundled MaterialCommunityIcons glyphmap
+ * (verified), `playlist-plus` does. While waiting on a human (`humanWait`) the button stays `send` (send = preempt).
+ * The send/stop/append button carries focusable={false}: Paper IconButton forwards it to TouchableRipple -> RN
+ * Pressable (focusable defaults to true), and a focusable button steals focus from the TextInput on Android,
+ * collapsing the IME - sends and appends must leave the keyboard exactly as the user left it.
+ * The bottom safe-area inset is handled by the parent container (ChatScreen's inputGroup, which wraps the strips and the "+" panel) so the "+" panel can be inserted below the input bar.
  * The field does not use Paper TextInput: outlined mode hardcodes minHeight 56 in its internal labelContainer (TextInputOutlined.tsx, kept even without a label),
  * which adds extra vertical whitespace beyond what contentStyle defines and cannot be overridden via props (passing height locks the multiline auto-grow).
  * Instead we replicate the MD3 filled look with a native TextInput: surfaceVariant fill + 4px corner radius, no bottom indicator line (no underline on focus).
@@ -50,6 +57,8 @@ type ChatInputBarProps = {
   onExpand: () => void
   onSend: (text: string) => void
   onStop: () => void
+  /** Queue the raw draft as a follow-up (rule 24; only reachable during network streaming with a non-blank draft) */
+  onAppend: (text: string) => void
 }
 
 const INPUT_LINE_HEIGHT = 21
@@ -92,7 +101,7 @@ function visualLineCount(height: number, lineHeight: number, vpad: number): numb
   return Math.max(1, Math.round((height - base) / lineHeight) + 1)
 }
 
-export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, moreVisible, onToggleMore, onPickMode, modeInitial, onExpand, onSend, onStop }: ChatInputBarProps) {
+export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, moreVisible, onToggleMore, onPickMode, modeInitial, onExpand, onSend, onStop, onAppend }: ChatInputBarProps) {
   const theme = useTheme()
   const draftSnap = useSnapshot(draftStore, { sync: true })
   const value = draftSnap[draftKey] ?? ""
@@ -112,6 +121,8 @@ export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, mor
     setContentHeight(0)
   }, [draftKey])
   const showStop = streaming && !humanWait
+  // Rule 24: streaming with a non-blank draft = append state (blank draft stays stop; humanWait stays send = preempt)
+  const canAppend = showStop && value.trim().length > 0
   const inputFontSize = fs(theme, 15)
   const inputLineHeight = fs(theme, INPUT_LINE_HEIGHT)
   const inputMinHeight = inputLineHeight + INPUT_VPADDING * 2
@@ -170,7 +181,14 @@ export function ChatInputBar({ draftKey, onChangeText, streaming, humanWait, mor
         {showExpand ? <IconButton icon="fullscreen" size={22} style={styles.icon} onPress={onExpand} /> : null}
         {/* Measured here (always mounted, one button): its height is the unit the flipped column is built from */}
         <View style={styles.iconSlot} onLayout={onSendSlotLayout}>
-          <IconButton icon={showStop ? "stop" : "send"} size={22} style={styles.icon} onPress={showStop ? onStop : () => onSend(value)} />
+          <IconButton
+            icon={canAppend ? "playlist-plus" : showStop ? "stop" : "send"}
+            size={22}
+            style={styles.icon}
+            focusable={false}
+            accessibilityLabel={canAppend ? "Append follow-up" : undefined}
+            onPress={canAppend ? () => onAppend(value) : showStop ? onStop : () => onSend(value)}
+          />
         </View>
       </View>
     </View>

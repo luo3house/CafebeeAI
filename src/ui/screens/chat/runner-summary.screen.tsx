@@ -20,7 +20,7 @@ import { Card, IconButton, List, Text, useTheme } from "react-native-paper"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { subscribe } from "valtio"
 import { fs } from "../../../app/app.ui.theme"
-import { closeEnvironment, listLiveEnvs, runnerflow, type LiveEnvItem } from "../../../state/runnerflow"
+import { closeEnvironment, listLiveEnvs, noteRunnerHook, runnerflow, type LiveEnvItem } from "../../../state/runnerflow"
 import { kRunnerRegistry } from "../../../core/runners"
 import { AppPressable } from "../../components/app-pressable"
 import { ConfirmDialog } from "../../components/confirm-dialog"
@@ -64,6 +64,7 @@ export function RunnerSummaryScreen({ route }: { route: any }) {
 
   useFocusEffect(
     useCallback(() => {
+      noteRunnerHook()
       computeRef.current()
     }, [])
   )

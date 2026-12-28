@@ -50,6 +50,12 @@ interface EnvEntry {
   manifest: UploadManifestEntry[]
   createdAt: number
   lastUsedAt: number
+  /**
+   * Runner-reported idle expiry hint (ISO 8601 UTC) from the latest create/upload/exec response; null = unknown
+   * (a runner that did not report one, or an unparseable value) and it is then NEVER pruned locally. A hint, not a
+   * guarantee: LRU eviction / runner restart can remove the env earlier; `env_gone` + replay stays the final truth.
+   */
+  expiresAt: string | null
 }
 
 /** Reactive surface for the UI (a "Reset environment" action and, later, a status line). */
@@ -80,6 +86,79 @@ function publish(key: string): void {
   const entry = envs.get(key)
   if (entry) runnerflow.active[key] = entry.envId
   else delete runnerflow.active[key]
+}
+
+/**
+ * Store a runner-reported expiry hint on the CURRENT entry for `key`, but only when the entry still is that same
+ * env: an operation that was in flight when the entry got pruned (or replaced by a replay) must never resurrect it.
+ */
+function applyExpiresAt(key: string, envId: string, expiresAt: string | null | undefined): void {
+  if (!expiresAt) return
+  const entry = envs.get(key)
+  if (!entry || entry.envId !== envId) return
+  entry.expiresAt = expiresAt
+}
+
+/* ------------------------------------------------------------------ local expiry pruning */
+
+/**
+ * The app's own stale-record cleanup. The runner reaps idle envs on its own TTL, but the app has no way to know when
+ * that happened - without this, an `EnvEntry` would linger in memory (and in the runner strip / summary) forever
+ * until `env_gone` self-heal fires. Expired entries are FORGOTTEN locally without calling `/release` (the runner's
+ * TTL / lifecycle is the authority; a release there is unnecessary) and WITHOUT skipping in-flight operations (the
+ * entry is dropped even if a command is still running; its late response is discarded by `applyExpiresAt`). This is
+ * a memory-leak cleanup, not an AI-notification mechanism: the next tool call simply creates a fresh empty env.
+ *
+ * Triggered only by app-level hooks (`noteRunnerHook`) - there is deliberately no polling interval, because timers
+ * may be throttled/suspended in the background. The debounce coalesces bursts (trailing 1500ms, max wait 2000ms from
+ * the first pending hook, the same two-timer shape as `core/last-project.ts`).
+ */
+const PRUNE_TRAILING_MS = 1500
+const PRUNE_MAX_WAIT_MS = 2000
+
+let pruneTrailingTimer: ReturnType<typeof setTimeout> | null = null
+let pruneMaxWaitTimer: ReturnType<typeof setTimeout> | null = null
+
+/** Drop every entry whose reported expiry is at/before now. No `/release`, no in-flight exemption. */
+export function pruneExpired(): void {
+  const now = Date.now()
+  for (const [key, entry] of [...envs.entries()]) {
+    if (!entry.expiresAt) continue
+    const at = Date.parse(entry.expiresAt)
+    if (!Number.isFinite(at) || at > now) continue
+    forget(key)
+  }
+}
+
+function runScheduledPrune(): void {
+  if (pruneTrailingTimer) {
+    clearTimeout(pruneTrailingTimer)
+    pruneTrailingTimer = null
+  }
+  if (pruneMaxWaitTimer) {
+    clearTimeout(pruneMaxWaitTimer)
+    pruneMaxWaitTimer = null
+  }
+  pruneExpired()
+}
+
+/**
+ * Call on an app-level hook: app resume, conversation show / focus, runner screen focus, and after any runner
+ * operation. Coalesced to one prune per quiet window (trailing 1.5s, hard cap 2s from the first hook).
+ */
+export function noteRunnerHook(): void {
+  if (envs.size === 0) return
+  if (!pruneMaxWaitTimer) {
+    pruneMaxWaitTimer = setTimeout(() => {
+      pruneMaxWaitTimer = null
+      runScheduledPrune()
+    }, PRUNE_MAX_WAIT_MS)
+  }
+  if (pruneTrailingTimer) clearTimeout(pruneTrailingTimer)
+  pruneTrailingTimer = setTimeout(() => {
+    pruneTrailingTimer = null
+    runScheduledPrune()
+  }, PRUNE_TRAILING_MS)
 }
 
 /* ------------------------------------------------------------------ runner resolution */
@@ -195,6 +274,7 @@ async function ensureEnv(
     manifest: [],
     createdAt: Date.now(),
     lastUsedAt: Date.now(),
+    expiresAt: created.value.expiresAt,
   }
   envs.set(key, entry)
   publish(key)
@@ -319,6 +399,8 @@ export function runUpload(
     env.manifest = env.manifest.filter((m) => m.runnerPath !== runnerPath)
     env.manifest.push({ ...selection, runnerPath, files })
     env.lastUsedAt = Date.now()
+    applyExpiresAt(key, env.envId, uploaded.value?.expiresAt)
+    noteRunnerHook()
 
     return { ok: true, files: uploaded.value?.files ?? files.length, bytes: uploaded.value?.bytes, note }
   })
@@ -355,6 +437,8 @@ export function runExec(
       const again = envs.get(key)
       if (!again) return { ok: false, code: "internal", error: "The rebuilt environment is missing from the local registry." }
       result = await runnerExec(runner, again.envId, cmd, timeoutMs, onOutput, signal)
+      applyExpiresAt(key, again.envId, result.value?.expiresAt)
+      noteRunnerHook()
       if (!result.ok && !result.cancelled) {
         return { ok: false, code: result.code, error: result.error, exitCode: result.value?.exitCode, output: result.value?.output }
       }
@@ -367,14 +451,16 @@ export function runExec(
         note: `Environment was recreated; ${restored.value?.reuploaded ?? 0} files re-uploaded.`,
       }
     }
+    const entry = envs.get(key)
+    applyExpiresAt(key, ensured.value.envId, result.value?.expiresAt)
+    noteRunnerHook()
+    if (entry) entry.lastUsedAt = Date.now()
     if (!result.ok && !result.cancelled) {
       return { ok: false, code: result.code, error: result.error, exitCode: result.value?.exitCode, output: result.value?.output }
     }
     if (result.cancelled) {
       return { ok: false, cancelled: true, code: "exec_cancelled", error: result.error, output: result.value?.output }
     }
-    const env = envs.get(key)
-    if (env) env.lastUsedAt = Date.now()
     return { ok: true, exitCode: result.value?.exitCode ?? 0, output: result.value?.output ?? "" }
   })
 }
@@ -420,6 +506,7 @@ export function runDownload(
     if (!result.ok) return { ok: false, code: result.code, error: result.error }
     const env = envs.get(key)
     if (env) env.lastUsedAt = Date.now()
+    noteRunnerHook()
     return { ok: true, zipPath: result.value?.zipPath }
   })
 }
@@ -501,6 +588,8 @@ export function runUserExec(
     })
   }
   return runnerExec(runner, entry.envId, cmd, timeoutMs, onOutput, signal).then((result) => {
+    applyExpiresAt(keyOf(projectId, convId), entry.envId, result.value?.expiresAt)
+    noteRunnerHook()
     if (!result.ok && result.code === "env_gone") {
       return {
         ok: false,

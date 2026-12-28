@@ -23,7 +23,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context"
 import type { RootStackParamList } from "../../../app/app.ui.navigator"
 import { fs } from "../../../app/app.ui.theme"
 import { ConfirmDialog } from "../../components/confirm-dialog"
-import { useKeyboardLift } from "../../use-keyboard-lift"
+import { keyboardScrollMargin, useKeyboardLift } from "../../use-keyboard-lift"
 import { showNotice } from "../../../state/notice"
 import { showToast } from "../../../state/toast"
 import { kRunnerRegistry, isSecureUrl, parseTags, tagsToText, validateRunnerInput, type RunnerRecord } from "../../../core/runners"
@@ -175,7 +175,7 @@ export function RunnerFormScreen({ navigation, route }: Props) {
 
   return (
     <>
-      <View style={{ flex: 1, marginBottom: keyboardLift }} pointerEvents="box-none">
+      <View style={{ flex: 1, marginBottom: keyboardScrollMargin(keyboardLift) }} pointerEvents="box-none">
         <ScrollView
           style={{ flex: 1 }}
           contentContainerStyle={[styles.content, { paddingBottom: 24 + insets.bottom }]}

@@ -1,18 +1,21 @@
 /**
- * Conversation UI state: per-conversation `project-meta/<id>/ui/conversation_<convId>.json` = { draft, lastReadId }.
+ * Conversation UI state: per-conversation `project-meta/<id>/ui/conversation_<convId>.json` = { draft, lastReadId, followUps }.
  * Separate from chat history (high-frequency small writes never rewrite the history JSON); memory is authoritative, persisted atomically with 800ms debounce;
  * forced-flush points = conversation evicted by LRU / app entering background / conversation deleted. The export zip excludes this directory (UI state is not user data).
  * - draft: input box draft (cleared on send).
  * - lastReadId: id of the last-read assistant message (gates the "Error" badge; condition = newest terminal assistant message id !== lastReadId).
+ * - followUps: queued follow-up messages (raw text, arrival order; rule 24) - injected into the running turn at the next tool boundary / auto-continued after a
+ *   normal finish, or merged into the next user send when idle; survives restart/interruption (sanitized on load: non-empty strings only).
  */
 import { joinPath, ensureDir, listDir, readText, exists, atomicWriteText, unlink, projectMetaDir } from "./fs"
 
 export interface ConversationUiState {
   draft: string
   lastReadId: string | null
+  followUps: string[]
 }
 
-const DEFAULT_STATE: ConversationUiState = { draft: "", lastReadId: null }
+const defaultState = (): ConversationUiState => ({ draft: "", lastReadId: null, followUps: [] })
 
 const WRITE_DEBOUNCE_MS = 800
 
@@ -32,7 +35,7 @@ const memory = new Map<string, ConversationUiState>()
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
 
 export function getUiStateSync(projectId: string, convId: string): ConversationUiState {
-  return memory.get(stateKey(projectId, convId)) ?? { ...DEFAULT_STATE }
+  return memory.get(stateKey(projectId, convId)) ?? defaultState()
 }
 
 /** Load into memory (returns directly when cached); corrupted/missing file falls back to defaults */
@@ -40,13 +43,16 @@ export async function loadUiState(projectId: string, convId: string): Promise<Co
   const key = stateKey(projectId, convId)
   const cached = memory.get(key)
   if (cached) return cached
-  let state: ConversationUiState = { ...DEFAULT_STATE }
+  let state: ConversationUiState = defaultState()
   try {
     if (await exists(uiFilePath(projectId, convId))) {
       const parsed = JSON.parse(await readText(uiFilePath(projectId, convId))) as Partial<ConversationUiState>
       state = {
         draft: typeof parsed?.draft === "string" ? parsed.draft : "",
         lastReadId: typeof parsed?.lastReadId === "string" ? parsed.lastReadId : null,
+        followUps: Array.isArray(parsed?.followUps)
+          ? parsed.followUps.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+          : [],
       }
     }
   } catch {
@@ -78,7 +84,7 @@ export async function loadProjectUiStates(projectId: string): Promise<Record<str
 /** Update (merge) the in-memory state and persist with debounce */
 export function updateUiState(projectId: string, convId: string, patch: Partial<ConversationUiState>): void {
   const key = stateKey(projectId, convId)
-  const current = memory.get(key) ?? { ...DEFAULT_STATE }
+  const current = memory.get(key) ?? defaultState()
   const next = { ...current, ...patch }
   memory.set(key, next)
   const existing = timers.get(key)

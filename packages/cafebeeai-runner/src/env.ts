@@ -54,6 +54,8 @@ export interface ExecOutcome {
   cancelled: boolean
   /** Tail of stdout+stderr, used for timeout/cancel error messages */
   tail: string
+  /** Idle expiry hint at the moment the command finished (`lastUsedAt + idle_ttl`, ISO 8601 UTC) */
+  expiresAt: string
 }
 
 function killGroup(pid: number, signal: NodeJS.Signals): void {
@@ -101,23 +103,38 @@ export class EnvManager {
     }
   }
 
+  /**
+   * Idle expiry hint for one env: `lastUsedAt + idle_ttl`, as an ISO 8601 UTC string.
+   * A hint, not a guarantee: LRU eviction / restart can remove the env earlier, and an in-flight command blocks the
+   * reaper. Throws `env_gone` when the env no longer exists.
+   */
+  expiresAtOf(envId: string): string {
+    return this.expiryIso(this.require(envId))
+  }
+
+  private expiryIso(env: Env): string {
+    return new Date(env.lastUsedAt + this.opts.idleTtlMs).toISOString()
+  }
+
   /** Create an empty workspace. No template argument: there is nothing to choose. */
-  create = async (): Promise<{ id: string }> => {
+  create = async (): Promise<{ id: string; expiresAt: string }> => {
     await this.evictIfFull()
 
     const id = randomUUID().replace(/-/g, "")
     const dir = join(this.opts.workspaceRoot, id)
     await mkdir(dir, { recursive: true })
 
-    this.envs.set(id, {
+    const now = Date.now()
+    const env: Env = {
       id,
       dir,
-      createdAt: Date.now(),
-      lastUsedAt: Date.now(),
+      createdAt: now,
+      lastUsedAt: now,
       chain: Promise.resolve(),
       current: null,
-    })
-    return { id }
+    }
+    this.envs.set(id, env)
+    return { id, expiresAt: this.expiryIso(env) }
   }
 
   /** Most-recently-used eviction when at capacity; refuses if every env is busy. */
@@ -163,7 +180,13 @@ export class EnvManager {
     const clamped = Math.min(Math.max(timeoutMs, LIMITS.execMinMs), LIMITS.execMaxMs)
     const run = env.chain.then(async () => {
       if (isAborted()) {
-        return { exitCode: 499, timedOut: false, cancelled: true, tail: "" } satisfies ExecOutcome
+        return {
+          exitCode: 499,
+          timedOut: false,
+          cancelled: true,
+          tail: "",
+          expiresAt: this.expiryIso(env),
+        } satisfies ExecOutcome
       }
       return this.runCommand(env, this.withBeforeScript(cmd), clamped, onEvent, isAborted)
     })
@@ -220,7 +243,7 @@ export class EnvManager {
         clearInterval(abortPoll)
         env.current = null
         env.lastUsedAt = Date.now()
-        resolve({ exitCode, timedOut, cancelled, tail: tail.toString() })
+        resolve({ exitCode, timedOut, cancelled, tail: tail.toString(), expiresAt: this.expiryIso(env) })
       }
 
       const timer = setTimeout(() => {

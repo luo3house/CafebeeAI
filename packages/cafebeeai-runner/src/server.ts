@@ -184,7 +184,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, envs: EnvManage
   // No request body: an environment is an empty workspace, there is nothing to specify.
   if (req.method === "POST" && path === "/v1/envs") {
     const created = await envs.create()
-    const payload: CreateEnvResponse = { env_id: created.id }
+    const payload: CreateEnvResponse = { env_id: created.id, expires_at: created.expiresAt }
     json(res, 200, payload)
     return
   }
@@ -202,7 +202,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, envs: EnvManage
     const targetRel = url.searchParams.get("path") ?? ""
     const dir = safeJoin(envs.envDir(envId), targetRel.trim() || ".")
     const result = await extractInto(archive, dir)
-    const payload: UploadResponse = { files: result.files, bytes: result.bytes }
+    const payload: UploadResponse = { files: result.files, bytes: result.bytes, expires_at: envs.expiresAtOf(envId) }
     json(res, 200, payload)
     return
   }
@@ -289,13 +289,20 @@ async function streamExec(
         t: "error",
         code: "exec_timeout",
         message: `The command was stopped after ${Math.round(timeoutMs / 1000)}s.` + (outcome.tail ? `\n${outcome.tail}` : ""),
+        expires_at: outcome.expiresAt,
       })
       return
     }
-    send({ t: "exit", code: outcome.exitCode })
+    send({ t: "exit", code: outcome.exitCode, expires_at: outcome.expiresAt })
   } catch (err) {
     const runnerError = toRunnerError(err)
-    send({ t: "error", code: runnerError.code, message: runnerError.message })
+    let expiresAt: string | undefined
+    try {
+      expiresAt = envs.expiresAtOf(envId)
+    } catch {
+      // The env is gone: the error frame simply carries no expiry hint.
+    }
+    send({ t: "error", code: runnerError.code, message: runnerError.message, ...(expiresAt ? { expires_at: expiresAt } : {}) })
   } finally {
     req.off("close", onClose)
     res.off("close", onClose)

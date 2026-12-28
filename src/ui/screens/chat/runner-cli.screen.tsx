@@ -19,7 +19,7 @@
  * behind a running build - that is normal, not an error. There is deliberately NO "Reset environment" here: an
  * environment dies on the runner's idle TTL (rule 40) and rebuilding one is the model's job, not a user action.
  */
-import React, { useEffect, useMemo, useRef, useState } from "react"
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Clipboard,
   Keyboard,
@@ -31,14 +31,14 @@ import {
 } from "react-native"
 import type { FlashListRef } from "@shopify/flash-list"
 import { FlashList } from "@shopify/flash-list"
-import { useNavigation } from "@react-navigation/native"
+import { useFocusEffect, useNavigation } from "@react-navigation/native"
 import { Icon, IconButton, Menu, Text, useTheme } from "react-native-paper"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { useSnapshot } from "valtio"
 import { fs, type MD3Theme } from "../../../app/app.ui.theme"
 import { RUNNER_LIMITS } from "../../../core/runner-protocol"
 import { kRunnerRegistry } from "../../../core/runners"
-import { liveBinding, runnerflow, runUserExec } from "../../../state/runnerflow"
+import { liveBinding, noteRunnerHook, runnerflow, runUserExec } from "../../../state/runnerflow"
 import { showToast } from "../../../state/toast"
 import { AppPressable } from "../../components/app-pressable"
 import { mirrorTransformStyle, MirroredScrollComponent } from "../../components/mirrored-scroll"
@@ -119,6 +119,13 @@ export function RunnerCliScreen({ route }: { route: any }) {
       runningRef.current?.ac.abort()
     },
     []
+  )
+
+  // Page focus is a runner-cleanup hook: prune expired runner env records (debounced).
+  useFocusEffect(
+    useCallback(() => {
+      noteRunnerHook()
+    }, [])
   )
 
   // Auto-grow reset (the chat-input gotcha): a programmatic clear must not trust onContentSizeChange to shrink.

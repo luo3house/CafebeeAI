@@ -33,6 +33,7 @@ import { ProviderFormScreen } from "../ui/screens/settings/provider-form.screen"
 import { AboutScreen } from "../ui/screens/settings/about.screen"
 import { ReasoningFullScreen } from "../ui/screens/chat/reasoning-full.screen"
 import { AnswerFullScreen } from "../ui/screens/chat/answer-full.screen"
+import { FollowUpFullScreen } from "../ui/screens/chat/follow-up-full.screen"
 import { ToolDetailScreen, type ToolDetailParams } from "../ui/screens/chat/tool-detail.screen"
 import { ConversationsScreen } from "../ui/screens/chat/conversations.screen"
 import { ModelPickerScreen } from "../ui/screens/chat/model-picker.screen"
@@ -48,6 +49,7 @@ import { RunnerCaScreen } from "../ui/screens/settings/runner-ca.screen"
 import { RunnerSummaryScreen } from "../ui/screens/chat/runner-summary.screen"
 import { RunnerCliScreen } from "../ui/screens/chat/runner-cli.screen"
 import { DebugScreen } from "../ui/screens/debug/debug.screen"
+import { ChatSimulatorScreen } from "../ui/screens/debug/chat-simulator.screen"
 import { GitControlScreen } from "../ui/screens/git/git-control.screen"
 import { GitRemoteScreen } from "../ui/screens/git/git-remote.screen"
 import { GitCloneScreen } from "../ui/screens/git/git-clone.screen"
@@ -84,6 +86,7 @@ export type RootStackParamList = {
   About: undefined
   ReasoningFull: undefined
   AnswerFull: undefined
+  FollowUpFull: undefined
   ToolDetail: ToolDetailParams | undefined
   Conversations: undefined
   ModelPicker: undefined
@@ -96,6 +99,7 @@ export type RootStackParamList = {
   RunnerSummary: { projectId: string; convId: string }
   RunnerCli: { projectId: string; convId: string }
   Debug: undefined
+  ChatSimulator: undefined
   GitControl: { projectId: string }
   GitRemote: { projectId: string }
   GitClone: { projectId: string }
@@ -209,6 +213,7 @@ export function RootNavigator() {
         <Stack.Screen name="About" component={AboutScreen} options={{ title: "About" }} />
         <Stack.Screen name="ReasoningFull" component={ReasoningFullScreen} options={{ headerShown: false }} />
         <Stack.Screen name="AnswerFull" component={AnswerFullScreen} options={{ headerShown: false }} />
+        <Stack.Screen name="FollowUpFull" component={FollowUpFullScreen} options={{ headerShown: false }} />
         <Stack.Screen name="ToolDetail" component={ToolDetailScreen} options={{ headerShown: false }} />
         <Stack.Screen name="Conversations" component={ConversationsScreen} options={{ title: "Conversations" }} />
         <Stack.Screen name="ModelPicker" component={ModelPickerScreen} options={{ title: "Select Provider / Model" }} />
@@ -221,6 +226,7 @@ export function RootNavigator() {
         <Stack.Screen name="RunnerSummary" component={RunnerSummaryScreen} options={{ title: "Runner Summary" }} />
         <Stack.Screen name="RunnerCli" component={RunnerCliScreen} options={{ title: "Runner CLI" }} />
         <Stack.Screen name="Debug" component={DebugScreen} options={{ title: "Debug" }} />
+        <Stack.Screen name="ChatSimulator" component={ChatSimulatorScreen} options={{ title: "Chat Simulator" }} />
         <Stack.Screen name="GitControl" component={GitControlScreen} options={{ title: "Git" }} />
         <Stack.Screen name="GitRemote" component={GitRemoteScreen} options={{ title: "Remote" }} />
         <Stack.Screen name="GitClone" component={GitCloneScreen} options={{ title: "Git Clone" }} />

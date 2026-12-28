@@ -45,12 +45,18 @@ export type RunnerErrorCode =
   | "bad_request"
   | "internal"
 
-/** One SSE event of an exec stream. */
+/**
+ * One SSE event of an exec stream.
+ *
+ * `expires_at` (ISO 8601 UTC) is the runner's idle-expiry hint (`lastUsedAt + idle_ttl`) at the moment the frame is
+ * built - an upper bound, not a guarantee: LRU eviction / restart can remove the env earlier. The app uses it only to
+ * prune its own stale env records; `env_gone` + manifest replay stays the final truth.
+ */
 export type RunnerExecEvent =
   | { t: "stdout"; b64: string }
   | { t: "stderr"; b64: string }
-  | { t: "exit"; code: number }
-  | { t: "error"; code: RunnerErrorCode; message: string }
+  | { t: "exit"; code: number; expires_at: string }
+  | { t: "error"; code: RunnerErrorCode; message: string; expires_at?: string }
 
 /**
  * `/v1/health` response. The route is authenticated like every other route - a successful answer proves both liveness

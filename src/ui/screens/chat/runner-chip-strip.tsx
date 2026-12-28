@@ -1,11 +1,14 @@
 /**
- * Conversation runner strip (rule 42): one horizontal row of environment chips between the message list and the
- * input area (same slot family as the skill hint strip; zero height when there is nothing to show). The data is the
+ * Conversation runner strip (rule 42): one horizontal row of environment chips at the top of ChatScreen's
+ * `inputGroup` (above the skill hint strip and the input bar; zero height when there is nothing to show; the
+ * StreamIndicator floats above the whole `inputGroup`, so it never overlaps this strip). The data is the
  * CONVERSATION'S IN-MEMORY LIVE ENVIRONMENT only (2026-11-28 rework) - typically 0 or 1 chip, the first six
  * characters of the environment id - and nothing historical: the tool parts' `runnerRef` is ToolDetail display only
  * and is never scanned here. Chip tap = the Runner CLI for this conversation's environment; the gear at the right
  * end opens the GLOBAL Runner Summary (every session's live environment). This FC subscribes on its own (ChatScreen
  * must stay off the message-flush path); `runnerflow` publishes are low-frequency, so there is no coalescing gate.
+ * Debug override: `debugBinding` (Chat Simulator page) renders from the supplied RunnerRef (null = forced hidden)
+ * without subscribing to runnerflow, running the focus hook or calling liveBinding.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react"
 import { ScrollView, StyleSheet, View } from "react-native"
@@ -13,7 +16,7 @@ import { useFocusEffect } from "@react-navigation/native"
 import { IconButton, Text, useTheme } from "react-native-paper"
 import { subscribe } from "valtio"
 import { fs } from "../../../app/app.ui.theme"
-import { liveBinding, runnerflow } from "../../../state/runnerflow"
+import { liveBinding, noteRunnerHook, runnerflow } from "../../../state/runnerflow"
 import type { RunnerRef } from "../../../core/chats"
 import { TagButton } from "../../components/tag-button"
 
@@ -24,29 +27,16 @@ export interface RunnerChipStripProps {
   onOpenExec: () => void
   /** Gear: the global Runner Summary (all sessions' live environments) */
   onOpenSummary: () => void
+  /**
+   * Debug-only override (Chat Simulator page): when not undefined the strip renders from this value
+   * (null = forced hidden) and skips the runnerflow subscription / focus hook / liveBinding entirely.
+   * Checked with `!== undefined`, never truthiness - null must mean "force hide", not "unset".
+   */
+  debugBinding?: RunnerRef | null
 }
 
-export function RunnerChipStrip({ projectId, convId, onOpenExec, onOpenSummary }: RunnerChipStripProps) {
+function RunnerChipView({ binding, onOpenExec, onOpenSummary }: { binding: RunnerRef | null; onOpenExec: () => void; onOpenSummary: () => void }) {
   const theme = useTheme()
-  const [binding, setBinding] = useState<RunnerRef | null>(null)
-
-  const compute = useCallback(() => {
-    setBinding(projectId && convId ? liveBinding(projectId, convId) : null)
-  }, [projectId, convId])
-  const computeRef = useRef(compute)
-  computeRef.current = compute
-
-  // Fresh compute on mount / conversation switch; later updates ride `runnerflow` publishes (env create/close).
-  useEffect(() => {
-    computeRef.current()
-    return subscribe(runnerflow, () => computeRef.current())
-  }, [projectId, convId])
-
-  useFocusEffect(
-    useCallback(() => {
-      computeRef.current()
-    }, [])
-  )
 
   if (!binding) return null
 
@@ -68,6 +58,38 @@ export function RunnerChipStrip({ projectId, convId, onOpenExec, onOpenSummary }
       <IconButton icon="cog-outline" size={16} style={styles.gear} onPress={onOpenSummary} />
     </View>
   )
+}
+
+function LiveRunnerChipStrip({ projectId, convId, onOpenExec, onOpenSummary }: RunnerChipStripProps) {
+  const [binding, setBinding] = useState<RunnerRef | null>(null)
+
+  const compute = useCallback(() => {
+    setBinding(projectId && convId ? liveBinding(projectId, convId) : null)
+  }, [projectId, convId])
+  const computeRef = useRef(compute)
+  computeRef.current = compute
+
+  // Fresh compute on mount / conversation switch; later updates ride `runnerflow` publishes (env create/close).
+  useEffect(() => {
+    computeRef.current()
+    return subscribe(runnerflow, () => computeRef.current())
+  }, [projectId, convId])
+
+  useFocusEffect(
+    useCallback(() => {
+      noteRunnerHook()
+      computeRef.current()
+    }, [])
+  )
+
+  return <RunnerChipView binding={binding} onOpenExec={onOpenExec} onOpenSummary={onOpenSummary} />
+}
+
+export function RunnerChipStrip(props: RunnerChipStripProps) {
+  if (props.debugBinding !== undefined) {
+    return <RunnerChipView binding={props.debugBinding} onOpenExec={props.onOpenExec} onOpenSummary={props.onOpenSummary} />
+  }
+  return <LiveRunnerChipStrip {...props} />
 }
 
 const styles = StyleSheet.create({

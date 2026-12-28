@@ -17,7 +17,6 @@ export interface ModelPickerState {
   visible: boolean
   purpose: "beforeSend" | "manual" | null
   provider: LLMProvider | null
-  requireProvider: boolean
   modelNames: string[]
   fetching: boolean
   fetchError: string | null
@@ -29,7 +28,6 @@ export const modelPicker = proxy<ModelPickerState>({
   visible: false,
   purpose: null,
   provider: null,
-  requireProvider: false,
   modelNames: [],
   fetching: false,
   fetchError: null,
@@ -42,14 +40,12 @@ export function openModelPicker(opts: {
   purpose: "beforeSend" | "manual"
   provider?: LLMProvider | null
   modelNames?: string[]
-  requireProvider?: boolean
 }): Promise<string | null> {
   return new Promise((resolve) => {
     const wasVisible = modelPicker.visible
     modelPicker.purpose = opts.purpose
     modelPicker.provider = opts.provider ?? null
     modelPicker.modelNames = opts.modelNames ?? []
-    modelPicker.requireProvider = opts.requireProvider ?? false
     modelPicker.fetching = false
     modelPicker.fetchError = null
     modelPicker.manualInput = ""

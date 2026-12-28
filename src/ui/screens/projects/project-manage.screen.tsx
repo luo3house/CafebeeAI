@@ -4,7 +4,7 @@
 import React, { useCallback, useLayoutEffect, useState } from "react"
 import { FlatList, RefreshControl, StyleSheet, Text, View } from "react-native"
 import { useFocusEffect } from "@react-navigation/native"
-import { Card, IconButton, List, TextInput, useTheme } from "react-native-paper"
+import { Card, IconButton, List, useTheme } from "react-native-paper"
 import Config from "react-native-config"
 import { APP_NAME } from "../../../app/app.constants"
 import { fs } from "../../../app/app.ui.theme"
@@ -23,6 +23,7 @@ import { ConfirmDialog } from "../../components/confirm-dialog"
 import { dialogCompact } from "../../components/dialog-compact"
 import { DialogButton } from "../../components/dialog-button"
 import { AppDialog } from "../../components/app-dialog"
+import { DialogTextInput } from "../../components/dialog-text-input"
 import { dialogLiftStyle, useKeyboardLift } from "../../use-keyboard-lift"
 import { useModalInputFocus } from "../../use-modal-input-focus"
 
@@ -190,7 +191,7 @@ export function ProjectManageScreen({ navigation }: { navigation: any }) {
       <AppDialog visible={creating} onDismiss={() => setCreating(false)} style={dlgStyle}>
         <AppDialog.Title style={dialogCompact.title}>New Project</AppDialog.Title>
         <AppDialog.Content style={dialogCompact.content}>
-          <TextInput ref={createInputRef} mode="outlined" dense label="Project name (optional)" value={newName} onChangeText={setNewName} placeholder="My Project" />
+          <DialogTextInput ref={createInputRef} mode="outlined" dense label="Project name (optional)" defaultValue={newName} onChangeText={setNewName} placeholder="My Project" />
         </AppDialog.Content>
         <AppDialog.Actions style={dialogCompact.actions}>
           <DialogButton onPress={() => setCreating(false)}>
@@ -205,7 +206,7 @@ export function ProjectManageScreen({ navigation }: { navigation: any }) {
       <AppDialog visible={renaming !== null} onDismiss={() => setRenaming(null)} style={dlgStyle}>
         <AppDialog.Title style={dialogCompact.title}>Rename</AppDialog.Title>
         <AppDialog.Content style={dialogCompact.content}>
-          <TextInput ref={renameInputRef} mode="outlined" dense label="Name" value={renameText} onChangeText={setRenameText} />
+          <DialogTextInput ref={renameInputRef} mode="outlined" dense label="Name" defaultValue={renameText} onChangeText={setRenameText} />
         </AppDialog.Content>
         <AppDialog.Actions style={dialogCompact.actions}>
           <DialogButton onPress={() => setRenaming(null)}>

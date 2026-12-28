@@ -16,7 +16,7 @@ import { AppDialog } from "../../components/app-dialog"
 import { dialogCompact } from "../../components/dialog-compact"
 import { DialogButton } from "../../components/dialog-button"
 import { useModalInputFocus } from "../../use-modal-input-focus"
-import { useKeyboardLift } from "../../use-keyboard-lift"
+import { keyboardScrollMargin, useKeyboardLift } from "../../use-keyboard-lift"
 import { showNotice } from "../../../state/notice"
 import { showToast } from "../../../state/toast"
 import { gitState } from "../../../state/git"
@@ -103,7 +103,7 @@ export function GitCloneScreen({ navigation, route }: Props) {
 
   return (
     <>
-      <View style={{ flex: 1, marginBottom: keyboardLift }} pointerEvents="box-none">
+      <View style={{ flex: 1, marginBottom: keyboardScrollMargin(keyboardLift) }} pointerEvents="box-none">
         <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.content, { paddingBottom: 24 + insets.bottom }]} keyboardShouldPersistTaps="handled">
           <Text style={{ color: theme.colors.onSurfaceVariant, fontSize: fs(theme, 12) }}>
             Clone fills this project with the remote repository. The project must be empty.

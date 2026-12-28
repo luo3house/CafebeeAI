@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="sketch/appicon.png" alt="PocketLLM" width="128" />
+  <img src="sketch/appicon.png" alt="CafebeeAI" width="128" />
 </p>
 
 <h1 align="center">CafebeeAI</h1>
@@ -21,11 +21,13 @@ A React Native app that puts a tool-using LLM agent directly on your phone: ever
 
 ## Functions
 
-- **Manage Projects** — each project is a sandboxed folder (files + chat history + config), import/export as zip
-- **OpenAI Compatible** — bring any endpoint and API key; streaming chat with tool calls, reasoning content, multi-step agent loop
-- **Agentic file tools** — `read_file` / `write_file` / `edit_file` / `list_files` / `search_files` / `download_file` / `show_form`, all scope-locked to the project with inline approve/reject cards
-- **Quick HTML PoC via static server** — serve the current project over HTTP (Lighttpd) and open the model's generated pages in your phone browser
-- **Multi-session parallelism** — run several agent conversations at once across projects
+- **Projects as real directories** — sandboxed working folders (files + chat history + config), importable and exportable as zip
+- **OpenAI Compatible** — bring any endpoint and API key; streaming chat with tool calls, reasoning content and a multi-step agent loop
+- **Agent tools** — read, write, edit, search, delete, download and archive files inside the Project, run JavaScript, and drive a remote runner, all scope-locked with inline approve/reject cards
+- **Permission modes** — per conversation, decide how much runs unattended: read-only, edit, everything, ask every step, or nothing at all
+- **Prompt and skills** — one app-level system prompt plus reusable `/name` snippets expanded at send time
+- **Git, file server, remote runner** — pull / push / clone a project repository, serve the Project over HTTP to your phone browser, or let the model build on a machine you own
+- **Multi-session parallelism** — several conversations running at once across projects, with completion notifications
 - **Newsprint / light / dark themes**, adjustable font scale, GFM markdown with tables and code blocks
 
 ## Disclaimer

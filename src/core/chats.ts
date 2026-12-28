@@ -234,6 +234,31 @@ class ChatStore {
     return conversation
   }
 
+  /**
+   * Copy a conversation (row menu → Duplicate): full message deep copy (message/tool-call ids preserved - they are
+   * file-local), sticky model/mode bindings carried over, title suffixed " copy" (an empty title stays empty),
+   * summaryAt reset so the copy starts as a fresh conversation (rule 23). Legacy systemPromptId is dropped; the
+   * UI-state file (draft / lastReadId) is not copied - the following markRead bind seeds it.
+   */
+  async duplicate(projectId: string, source: { conversation: Conversation; messages: ChatMessage[] }): Promise<Conversation> {
+    const now = Date.now()
+    const baseTitle = (source.conversation.title ?? "").trim()
+    const conversation: Conversation = {
+      id: uuid32(),
+      title: baseTitle ? `${baseTitle} copy` : "",
+      ...(source.conversation.agentModeId ? { agentModeId: source.conversation.agentModeId } : {}),
+      ...(source.conversation.providerId ? { providerId: source.conversation.providerId } : {}),
+      ...(source.conversation.model ? { model: source.conversation.model } : {}),
+      summaryAt: null,
+      createdAt: now,
+      updatedAt: now,
+    }
+    // persist() encodes the incoming array into a fresh JSON string (async, chunked), so the copy never shares
+    // storage with the source; the source is a plain snapshot / freshly parsed file, never mutated here
+    await this.persist(projectId, conversation, source.messages as ChatMessage[])
+    return conversation
+  }
+
   /** Generic read-modify-write entry for conversation metadata (non-resident path; title/systemPromptId/model binding/summaryAt etc.).
    * Resident conversations must go through state/chat.updateConversationMeta (mutate the object via the registry then persist, preventing a debounced write-back of a stale copy). */
   async updateMeta(projectId: string, convId: string, patch: Partial<Conversation>): Promise<void> {

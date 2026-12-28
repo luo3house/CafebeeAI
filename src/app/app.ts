@@ -18,6 +18,7 @@ import { flushLastProject } from "../core/last-project"
 import { sweepShareCache } from "../core/import-export"
 import { runProjectSweepIfDue } from "../core/project-sweeper"
 import { flushAllSessions } from "../state/chat"
+import { noteRunnerHook } from "../state/runnerflow"
 
 class App {
   ready: Promise<void>
@@ -33,6 +34,9 @@ class App {
         void flushAllSessions()
         // same backstop for the last-working-project memory (3s/5s debounced write)
         void flushLastProject()
+      } else {
+        // App resume: drop runner env records whose reported expiry has passed (debounced prune).
+        noteRunnerHook()
       }
     })
   }

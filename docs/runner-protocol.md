@@ -69,7 +69,12 @@ reported (host setup is host business; the runner's own startup banner still pri
 
 **No request body.** An environment is an empty workspace; there is nothing to specify.
 
-→ `200 { "env_id": "…" }`
+→ `200 { "env_id": "…", "expires_at": "2026-12-25T10:49:59.000Z" }`
+
+`expires_at` is the environment's **idle-expiry hint**, ISO 8601 UTC, computed from `lastUsedAt + idle_ttl` at the
+moment the response is produced. It is a hint, not a guarantee: LRU eviction (`max_envs`) and a runner restart can
+remove the environment earlier, and a command in flight keeps the reaper away longer. The app uses it only to prune
+its own stale env records; `env_gone` + manifest replay remains the final truth.
 
 There are **no templates and no prescript**. Whatever the workspace needs, the model installs itself with `runner_exec`.
 Host-level toolchain selection belongs to `before_script` (see below), which is configuration rather than a per-
@@ -85,7 +90,9 @@ At capacity (`max_envs`) the least-recently-used **idle** environment is evicted
 
 Body: **raw zip bytes** (`content-type: application/zip`). No multipart.
 
-→ `200 { "files": 12, "bytes": 48213 }`
+→ `200 { "files": 12, "bytes": 48213, "expires_at": "2026-12-25T10:49:59.000Z" }`
+
+`expires_at` is the same idle-expiry hint as on `POST /v1/envs` (refreshed by this upload).
 
 - `path` is workspace-relative; absolute paths and `..` are `invalid_path`.
 - **Overwrite semantics**: files present in the archive are replaced; files **not** listed are left alone. The model
@@ -105,8 +112,12 @@ Response: `text/event-stream`. Each event is one `data:` line:
 |---|---|
 | stdout | `{ "t": "stdout", "b64": "<base64 UTF-8 bytes>" }` |
 | stderr | `{ "t": "stderr", "b64": "…" }` |
-| exit | `{ "t": "exit", "code": 0 }` |
-| error | `{ "t": "error", "code": "exec_timeout", "message": "…" }` |
+| exit | `{ "t": "exit", "code": 0, "expires_at": "2026-12-25T10:49:59.000Z" }` |
+| error | `{ "t": "error", "code": "exec_timeout", "message": "…", "expires_at": "…" }` |
+
+`expires_at` on `exit` / `error` is the idle-expiry hint after the command finished (`lastUsedAt + idle_ttl`, ISO 8601
+UTC). `exec_cancelled` carries no `expires_at` (the connection is already gone). `download` is a zip stream and
+carries no expiry hint; `release` and `/v1/health` are unchanged.
 
 Base64 on the wire keeps binary output intact; the app decodes and shows the model the **last 32 KB** with a
 truncation marker.
@@ -163,6 +174,11 @@ a model-facing tool.
 
 Environments are reaped after **30 minutes idle** by default (runner-side `idle_ttl_min`, minimum 1 minute). An
 environment with a command **in flight is never reaped**.
+
+The runner reports the expiry hint as `expires_at` on create / upload / exec responses (see above). The app keeps the
+latest value per env and, on app-level hooks (app resume, conversation show, runner screen focus, after runner
+operations - debounced), forgets records whose hint has passed. That local forget never calls `/release` (the runner
+reclaims on its own) and is a memory-leak cleanup only; the next tool call simply creates a fresh empty environment.
 
 There is no heartbeat. (The old one only updated a local timestamp and never sent a request, so it could not stop the
 reaper anyway.) `env_gone` (410/404 on an env route) is **self-healed by the app** instead: it keeps the last

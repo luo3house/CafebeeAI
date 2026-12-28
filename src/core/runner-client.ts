@@ -243,8 +243,17 @@ function kRunnerRegistryToken(runnerId: string): Promise<string | null> {
   return kRunnerRegistry().tokenOf(runnerId)
 }
 
+/** Validate the wire's `expires_at` hint (ISO 8601 UTC). Missing/unparseable -> null (never pruned locally). */
+function cleanExpiresAt(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw) return null
+  return Number.isFinite(Date.parse(raw)) ? raw : null
+}
+
 /** `/v1/envs` takes no body: an environment is an empty workspace. */
-export async function runnerCreateEnv(runner: RunnerRecord, signal?: AbortSignal): Promise<RunnerResult<{ envId: string }>> {
+export async function runnerCreateEnv(
+  runner: RunnerRecord,
+  signal?: AbortSignal
+): Promise<RunnerResult<{ envId: string; expiresAt: string | null }>> {
   const ca = caDerFor(runner.baseUrl)
   if (!ca.ok) return { ok: false, code: ca.code, error: ca.error }
   const token = await kRunnerRegistryToken(runner.id)
@@ -264,9 +273,9 @@ export async function runnerCreateEnv(runner: RunnerRecord, signal?: AbortSignal
   if (res.errorCode) return transportFailure(res.errorCode, res.errorMessage)
   if (res.status < 200 || res.status >= 300) return bodyError(res.status, text)
   try {
-    const parsed = JSON.parse(text) as { env_id?: string }
+    const parsed = JSON.parse(text) as { env_id?: string; expires_at?: unknown }
     if (!parsed.env_id) return { ok: false, code: "internal", error: "The runner created an environment but returned no id." }
-    return { ok: true, value: { envId: parsed.env_id } }
+    return { ok: true, value: { envId: parsed.env_id, expiresAt: cleanExpiresAt(parsed.expires_at) } }
   } catch {
     return { ok: false, code: "internal", error: "The runner's response is not valid JSON." }
   }
@@ -278,7 +287,7 @@ export async function runnerUploadZip(
   zipPath: string,
   runnerPath: string,
   signal?: AbortSignal
-): Promise<RunnerResult<{ files: number; bytes: number }>> {
+): Promise<RunnerResult<{ files: number; bytes: number; expiresAt: string | null }>> {
   const ca = caDerFor(runner.baseUrl)
   if (!ca.ok) return { ok: false, code: ca.code, error: ca.error }
   const token = await kRunnerRegistryToken(runner.id)
@@ -303,10 +312,17 @@ export async function runnerUploadZip(
   if (res.errorCode) return transportFailure(res.errorCode, res.errorMessage)
   if (res.status < 200 || res.status >= 300) return bodyError(res.status, text)
   try {
-    const parsed = JSON.parse(text) as { files?: number; bytes?: number }
-    return { ok: true, value: { files: Number(parsed.files ?? 0), bytes: Number(parsed.bytes ?? 0) } }
+    const parsed = JSON.parse(text) as { files?: number; bytes?: number; expires_at?: unknown }
+    return {
+      ok: true,
+      value: {
+        files: Number(parsed.files ?? 0),
+        bytes: Number(parsed.bytes ?? 0),
+        expiresAt: cleanExpiresAt(parsed.expires_at),
+      },
+    }
   } catch {
-    return { ok: true, value: { files: 0, bytes: 0 } }
+    return { ok: true, value: { files: 0, bytes: 0, expiresAt: null } }
   }
 }
 
@@ -323,7 +339,7 @@ export async function runnerExec(
   timeoutMs: number,
   onOutput: (text: string) => void,
   signal?: AbortSignal
-): Promise<RunnerResult<{ exitCode: number; output: string }>> {
+): Promise<RunnerResult<{ exitCode: number; output: string; expiresAt: string | null }>> {
   const ca = caDerFor(runner.baseUrl)
   if (!ca.ok) return { ok: false, code: ca.code, error: ca.error }
   const token = await kRunnerRegistryToken(runner.id)
@@ -331,6 +347,7 @@ export async function runnerExec(
   let output = ""
   let exitCode: number | null = null
   let streamError: { code: RunnerErrorCode; message: string } | null = null
+  let expiresAt: string | null = null
 
   const reader = new RunnerSseReader((event: RunnerExecEvent) => {
     if (event.t === "stdout" || event.t === "stderr") {
@@ -342,10 +359,13 @@ export async function runnerExec(
     }
     if (event.t === "exit") {
       exitCode = typeof event.code === "number" ? event.code : 0
+      expiresAt = cleanExpiresAt(event.expires_at)
       return
     }
     if (event.t === "error") {
       streamError = { code: event.code, message: event.message }
+      const hint = cleanExpiresAt(event.expires_at)
+      if (hint) expiresAt = hint
     }
   })
 
@@ -364,7 +384,7 @@ export async function runnerExec(
 
   if (res.errorCode) {
     const failed = transportFailure(res.errorCode, res.errorMessage)
-    return { ...failed, value: undefined } as RunnerResult<{ exitCode: number; output: string }>
+    return { ...failed, value: undefined } as RunnerResult<{ exitCode: number; output: string; expiresAt: string | null }>
   }
 
   const failure = streamError as { code: RunnerErrorCode; message: string } | null
@@ -375,27 +395,28 @@ export async function runnerExec(
         cancelled: true,
         code: "exec_cancelled",
         error: `user_cancelled: ${failure.message}`,
-        value: { exitCode: 130, output: tailOutput(output) },
+        value: { exitCode: 130, output: tailOutput(output), expiresAt },
       }
     }
     return {
       ok: false,
       code: failure.code,
       error: `${failure.code}: ${failure.message}`,
-      value: { exitCode: 124, output: tailOutput(output) },
+      value: { exitCode: 124, output: tailOutput(output), expiresAt },
     }
   }
 
   if (res.status < 200 || res.status >= 300) {
-    return { ...bodyError(res.status, ""), value: { exitCode: 1, output: tailOutput(output) } } as RunnerResult<{
+    return { ...bodyError(res.status, ""), value: { exitCode: 1, output: tailOutput(output), expiresAt } } as RunnerResult<{
       exitCode: number
       output: string
+      expiresAt: string | null
     }>
   }
 
   return {
     ok: true,
-    value: { exitCode: exitCode ?? 0, output: tailOutput(output) },
+    value: { exitCode: exitCode ?? 0, output: tailOutput(output), expiresAt },
   }
 }
 
