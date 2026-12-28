@@ -8,7 +8,7 @@ import { Button, Switch, Text, TextInput, useTheme } from "react-native-paper"
 import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { fs } from "../../../app/app.ui.theme"
 import { RadioRow } from "../../components/option-row"
-import { useKeyboardLift } from "../../use-keyboard-lift"
+import { keyboardScrollMargin, useKeyboardLift } from "../../use-keyboard-lift"
 import { showNotice } from "../../../state/notice"
 import { showToast } from "../../../state/toast"
 import { kGitOptions, type GitHostKeyPolicy } from "../../../core/git-options"
@@ -34,7 +34,7 @@ export function GitOptionsScreen() {
   }
 
   return (
-    <View style={{ flex: 1, marginBottom: keyboardLift }} pointerEvents="box-none">
+    <View style={{ flex: 1, marginBottom: keyboardScrollMargin(keyboardLift) }} pointerEvents="box-none">
       <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.content, { paddingBottom: 24 + insets.bottom }]} keyboardShouldPersistTaps="handled">
         <Text style={[styles.section, { color: theme.colors.onSurface, fontSize: fs(theme, 14) }]}>Commit author</Text>
         <TextInput

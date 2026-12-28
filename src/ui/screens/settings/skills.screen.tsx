@@ -221,7 +221,7 @@ export function SkillsScreen({ navigation }: { navigation: any }) {
         </AppDialog.Actions>
       </AppDialog>
 
-      <AppDialog visible={renaming !== null} onDismiss={() => setRenaming(null)}>
+      <AppDialog visible={renaming !== null} onDismiss={() => setRenaming(null)} style={dlgStyle}>
         <AppDialog.Title style={dialogCompact.title}>Rename skill</AppDialog.Title>
         <AppDialog.Content style={dialogCompact.content}>
           <DialogTextInput ref={renameInputRef} mode="outlined" dense label={`Slash name (max ${SKILL_NAME_MAX})`} defaultValue={renameValue} onChangeText={setRenameValue} autoCapitalize="none" autoCorrect={false} />

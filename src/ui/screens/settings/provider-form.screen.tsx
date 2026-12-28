@@ -11,7 +11,7 @@ import { kSecretStore } from "../../../core/secrets"
 import { showToast } from "../../../state/toast"
 import { showNotice } from "../../../state/notice"
 import { MarkdownBlock } from "../../components/markdown"
-import { useKeyboardLift } from "../../use-keyboard-lift"
+import { keyboardScrollMargin, useKeyboardLift } from "../../use-keyboard-lift"
 
 export function ProviderFormScreen({ navigation, route }: { navigation: any; route: { params?: { providerId?: string } } }) {
   const providerId = route.params?.providerId
@@ -151,7 +151,7 @@ export function ProviderFormScreen({ navigation, route }: { navigation: any; rou
   }
 
   return (
-    <View style={[styles.flex, { marginBottom: keyboardLift }]} pointerEvents="box-none">
+    <View style={[styles.flex, { marginBottom: keyboardScrollMargin(keyboardLift) }]} pointerEvents="box-none">
       <ScrollView style={styles.screen} contentContainerStyle={{ padding: 12, paddingBottom: 12 + insets.bottom }} keyboardShouldPersistTaps="handled">
         <TextInput mode="outlined" dense label="Name" value={name} onChangeText={setName} style={{ marginBottom: 10 }} />
         <TextInput

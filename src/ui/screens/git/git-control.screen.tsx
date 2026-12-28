@@ -21,7 +21,7 @@ import { CheckRow } from "../../components/option-row"
 import { AppDialog } from "../../components/app-dialog"
 import { dialogCompact } from "../../components/dialog-compact"
 import { DialogButton } from "../../components/dialog-button"
-import { useKeyboardLift } from "../../use-keyboard-lift"
+import { keyboardScrollMargin, useKeyboardLift } from "../../use-keyboard-lift"
 import { ConfirmDialog } from "../../components/confirm-dialog"
 import { showNotice } from "../../../state/notice"
 import { showToast } from "../../../state/toast"
@@ -208,7 +208,7 @@ export function GitControlScreen({ navigation, route }: Props) {
 
   return (
     <>
-      <View style={{ flex: 1, marginBottom: keyboardLift }} pointerEvents="box-none">
+      <View style={{ flex: 1, marginBottom: keyboardScrollMargin(keyboardLift) }} pointerEvents="box-none">
         <ScrollView ref={scrollRef} style={{ flex: 1 }} contentContainerStyle={[styles.content, { paddingBottom: 24 + insets.bottom }]} keyboardShouldPersistTaps="handled">
           <Text style={[styles.sectionTitle, { color: theme.colors.onSurface, fontSize: fs(theme, 18) }]}>Remote</Text>
           {configured ? (

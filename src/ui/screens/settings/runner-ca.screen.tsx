@@ -27,6 +27,7 @@ import { dialogCompact } from "../../components/dialog-compact"
 import { DialogButton } from "../../components/dialog-button"
 import { ConfirmDialog } from "../../components/confirm-dialog"
 import { useModalInputFocus } from "../../use-modal-input-focus"
+import { dialogLiftStyle, useKeyboardLift } from "../../use-keyboard-lift"
 import { showNotice } from "../../../state/notice"
 import { showToast } from "../../../state/toast"
 import { kRunnerCaStore, type RunnerLeaf } from "../../../core/runner-ca"
@@ -63,6 +64,8 @@ export function RunnerCaScreen({ navigation }: { navigation: any }) {
   useFocusEffect(refresh)
 
   const inputRef = useModalInputFocus(leafForm !== null || caForm !== null)
+  const keyboardLift = useKeyboardLift()
+  const dlgStyle = dialogLiftStyle(keyboardLift)
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -290,7 +293,7 @@ export function RunnerCaScreen({ navigation }: { navigation: any }) {
         }}
       />
 
-      <AppDialog visible={caForm !== null} onDismiss={() => (busy ? undefined : setCaForm(null))}>
+      <AppDialog visible={caForm !== null} onDismiss={() => (busy ? undefined : setCaForm(null))} style={dlgStyle}>
         {caForm ? (
           <>
             <AppDialog.Title style={dialogCompact.title}>{ca ? "Regenerate runner CA" : "Generate runner CA"}</AppDialog.Title>
@@ -316,7 +319,7 @@ export function RunnerCaScreen({ navigation }: { navigation: any }) {
         ) : null}
       </AppDialog>
 
-      <AppDialog visible={leafForm !== null} onDismiss={() => (busy ? undefined : setLeafForm(null))}>
+      <AppDialog visible={leafForm !== null} onDismiss={() => (busy ? undefined : setLeafForm(null))} style={dlgStyle}>
         {leafForm ? (
           <>
             <AppDialog.Title style={dialogCompact.title}>
