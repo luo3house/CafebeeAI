@@ -110,7 +110,8 @@ export function ProviderFormScreen({ navigation, route }: { navigation: any; rou
         await kProviderRegistry().update(providerId!, payload)
         showToast("Saved")
       } else {
-        await kProviderRegistry().create(payload)
+        const created = await kProviderRegistry().create(payload)
+        if (models.length) await kProviderRegistry().updateModelNames(created.id, models)
         showToast("Created")
       }
       navigation.goBack()
@@ -139,6 +140,8 @@ export function ProviderFormScreen({ navigation, route }: { navigation: any; rou
         headers: Object.fromEntries(headers.filter((h) => h.key.trim()).map((h) => [h.key.trim(), h.value])),
       })
       setModels(names)
+      // Persist the fetched list into the provider's cache (existing provider only; create writes it on Save)
+      if (providerId && names.length) await kProviderRegistry().updateModelNames(providerId, names)
       showToast(`Fetched ${names.length} models`)
     } catch (err: any) {
       showNotice(String(err?.message ?? err), { title: "Fetch failed" })

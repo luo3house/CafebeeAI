@@ -324,7 +324,7 @@ export async function resolveSendTarget(entry: SessionEntry): Promise<{ provider
     if (providers.length === 0) {
       throw new Error("No Provider is configured yet. Please add one in Settings first.")
     }
-    const picked = await openModelPicker({ purpose: "beforeSend", requireProvider: true })
+    const picked = await openModelPicker({ purpose: "beforeSend" })
     if (!picked) return null
     const { providerId, model } = parsePicked(picked)
     const p = kProviderRegistry().getById(providerId)
@@ -350,7 +350,7 @@ export async function resolveSendTarget(entry: SessionEntry): Promise<{ provider
   return { provider, model }
 }
 
-/** Model selection needed: flatten the full list (the picker fetches it when the cache is missing, falling back to manual input on failure) */
+/** Model selection needed: the all-providers picker over cached model lists (pull-to-refresh there re-fetches every provider) */
 async function chooseModel(provider: LLMProvider): Promise<string | null> {
   return openModelPicker({ purpose: "beforeSend", provider })
 }
