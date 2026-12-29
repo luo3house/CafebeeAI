@@ -73,6 +73,7 @@ export const MessageBubble = React.memo(function MessageBubble({
           <MarkdownBlock
             content={part.text ?? ""}
             compact={!isUser}
+            limited
             selectable={false}
             lineHeightScale={1.5}
             color={isUser ? theme.colors.onPrimaryContainer : theme.colors.onSurface}

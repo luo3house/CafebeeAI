@@ -318,6 +318,19 @@ function MarkdownTableBlock({ table, color, selectable }: { table: MarkdownTable
 
 // ---------------- Block-level rendering ----------------
 
+/** Count the leading backtick run of a trimmed fence line (0 when it does not start with a backtick). */
+function backtickRun(trimmed: string): number {
+  let n = 0
+  while (n < trimmed.length && trimmed[n] === "`") n++
+  return n
+}
+
+/** A closing fence is a run of at least `openLen` backticks with nothing else on the line (CommonMark). */
+function isFenceClose(trimmed: string, openLen: number): boolean {
+  const n = backtickRun(trimmed)
+  return n >= openLen && trimmed.slice(n).trim() === ""
+}
+
 export function MarkdownBlock({
   content,
   compact,
@@ -325,6 +338,7 @@ export function MarkdownBlock({
   selectable = true,
   lineHeightScale,
   wrap,
+  limited,
 }: {
   content: string
   compact?: boolean
@@ -332,6 +346,8 @@ export function MarkdownBlock({
   selectable?: boolean
   lineHeightScale?: number
   wrap?: boolean
+  /** Height-cap code blocks and scroll them vertically (chat bubbles only; full pages render the whole block) */
+  limited?: boolean
 }) {
   const theme = useTheme()
   // Explicit font size (instead of inheriting the RN default) so the app-wide font scale applies on every block path
@@ -346,15 +362,16 @@ export function MarkdownBlock({
     const trimmed = line.trim()
 
     if (trimmed.startsWith("```")) {
+      const openLen = backtickRun(trimmed)
       const fence = [line]
       let j = i + 1
-      while (j < lines.length && !lines[j].trim().startsWith("```")) {
+      while (j < lines.length && !isFenceClose(lines[j].trim(), openLen)) {
         fence.push(lines[j])
         j++
       }
-      const lang = line.slice(3).trim()
+      const lang = trimmed.slice(openLen).trim()
       const code = fence.slice(1).join("\n")
-      blocks.push(<CodeBlock key={`code_${i}`} code={code} language={lang} compact={compact} wrap={wrap} />)
+      blocks.push(<CodeBlock key={`code_${i}`} code={code} language={lang} compact={compact} wrap={wrap} limited={limited} />)
       i = j + 1
       continue
     }
@@ -456,7 +473,7 @@ export function MarkdownBlock({
  * Source-level splitter with exactly the same block boundary rules as MarkdownBlock's parser loop:
  * each returned unit is one block and renders identically when passed back through MarkdownBlock.
  * Paragraphs/lists/quotations are additionally chunked at MAX_UNIT_LINES so FlashList can virtualize multi-MB files;
- * fenced code and tables stay whole (their own maxHeight / horizontal scroll already bounds the cell height).
+ * fenced code and tables stay whole (code blocks render uncapped here - FilePreview never passes limited - and long lines scroll horizontally).
  */
 const MAX_UNIT_LINES = 100
 
@@ -479,8 +496,9 @@ export function splitMarkdownBlocks(content: string): string[] {
     const trimmed = lines[i].trim()
     let chunked = false
     if (trimmed.startsWith("```")) {
+      const openLen = backtickRun(trimmed)
       let j = i + 1
-      while (j < lines.length && !lines[j].trim().startsWith("```")) j++
+      while (j < lines.length && !isFenceClose(lines[j].trim(), openLen)) j++
       i = Math.min(j + 1, lines.length)
     } else if (matchTable(lines, i)) {
       i = matchTable(lines, i)!.next

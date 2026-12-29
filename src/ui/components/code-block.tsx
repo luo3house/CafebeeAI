@@ -1,16 +1,19 @@
 /**
- * Code block: horizontal scrolling + one-tap copy.
+ * Code block: horizontal scrolling + one-tap copy icon (content-copy, briefly check after copying).
  * Colors follow the theme's surface levels (elevation.level2 body / level3 header + onSurface text + onSurfaceVariant secondary), never locked to dark in light/dark/newsprint.
- * compact=true (inside AI answer articles): font size/icons/buttons/padding shrink down to the tool-card level (12 font, 14 icons, 6~8 padding).
+ * compact=true (inside AI answer articles): font size/icons/padding shrink down to the tool-card level (12 font, 14 icons, 6~8 padding).
+ * limited=true (chat bubbles only): the body is height-capped (fs-scaled 220 compact / 340 non-compact) and scrolls vertically inside the
+ * block. Every other surface (AnswerFull/ToolDetail/FollowUpFull/FilePreview/provider-form) renders the block uncapped.
+ * The height cap must live on a vertical ScrollView - putting maxHeight on the horizontal-only ScrollView clips the lines with no way to reach them.
  */
 import React, { useState } from "react"
 import { ScrollView, StyleSheet, Text, View } from "react-native"
-import { Button, Icon, useTheme } from "react-native-paper"
+import { Icon, IconButton, useTheme } from "react-native-paper"
 import { fs } from "../../app/app.ui.theme"
 import Clipboard from "../../vendor/clipboard"
 import { showToast } from "../../state/toast"
 
-export function CodeBlock({ code, language, compact, wrap }: { code: string; language?: string; compact?: boolean; wrap?: boolean }) {
+export function CodeBlock({ code, language, compact, wrap, limited }: { code: string; language?: string; compact?: boolean; wrap?: boolean; limited?: boolean }) {
   const theme = useTheme()
   const [copied, setCopied] = useState(false)
 
@@ -25,6 +28,14 @@ export function CodeBlock({ code, language, compact, wrap }: { code: string; lan
   const codeTextStyle = [codeText, { color: theme.colors.onSurface, fontSize: fs(theme, compact ? 12 : 13), lineHeight: compact ? fs(theme, 16) : undefined }]
 
   const langSize = fs(theme, compact ? 11 : 12)
+
+  const body = wrap ? (
+    <Text style={codeTextStyle}>{code}</Text>
+  ) : (
+    <ScrollView horizontal showsHorizontalScrollIndicator nestedScrollEnabled>
+      <Text style={codeTextStyle}>{code}</Text>
+    </ScrollView>
+  )
 
   return (
     <View
@@ -45,22 +56,21 @@ export function CodeBlock({ code, language, compact, wrap }: { code: string; lan
           <Icon source="code-tags" size={compact ? 12 : 14} color={theme.colors.onSurfaceVariant} />
           <Text style={[styles.lang, compact && styles.langCompact, { color: theme.colors.onSurfaceVariant, fontSize: langSize }]}>{language || "code"}</Text>
         </View>
-        <Button
-          compact
-          style={[styles.copyBtn, compact && styles.copyBtnCompact]}
-          labelStyle={[styles.copyLabel, compact && styles.copyLabelCompact, { fontSize: langSize, lineHeight: compact ? fs(theme, 16) : undefined }]}
-          textColor={theme.colors.onSurfaceVariant}
+        <IconButton
+          icon={copied ? "check" : "content-copy"}
+          size={compact ? 14 : 16}
+          iconColor={theme.colors.onSurfaceVariant}
+          accessibilityLabel="Copy code"
+          style={styles.copyBtn}
           onPress={onCopy}
-        >
-          {copied ? "Copied" : "Copy"}
-        </Button>
+        />
       </View>
-      {wrap ? (
-        <Text style={codeTextStyle}>{code}</Text>
-      ) : (
-        <ScrollView horizontal showsHorizontalScrollIndicator style={[styles.scroll, compact && styles.scrollCompact]}>
-          <Text style={codeTextStyle}>{code}</Text>
+      {limited && !wrap ? (
+        <ScrollView style={{ maxHeight: fs(theme, compact ? 220 : 340) }} showsVerticalScrollIndicator nestedScrollEnabled>
+          {body}
         </ScrollView>
+      ) : (
+        body
       )}
     </View>
   )
@@ -98,23 +108,6 @@ const styles = StyleSheet.create({
   },
   copyBtn: {
     margin: 0,
-  },
-  copyBtnCompact: {
-    minHeight: 24,
-  },
-  copyLabel: {
-    fontSize: 12,
-  },
-  copyLabelCompact: {
-    fontSize: 11,
-    lineHeight: 16,
-    paddingVertical: 2,
-  },
-  scroll: {
-    maxHeight: 340,
-  },
-  scrollCompact: {
-    maxHeight: 220,
   },
   code: {
     fontFamily: "monospace",
