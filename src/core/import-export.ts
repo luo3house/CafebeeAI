@@ -117,13 +117,28 @@ async function readBytes(path: string): Promise<number[]> {
   return ReactNativeBlobUtil.fs.readFile(path, "ascii")
 }
 
+/** Project export progress (display only - never affects the zip contents; the UI shows one line per stage) */
+export type ZipExportProgress =
+  | { stage: "collecting"; files: number }
+  | { stage: "compressing"; files: number }
+  | { stage: "writing" }
+  | { stage: "sharing" }
+
+/** Project import progress (display only) */
+export type ZipImportProgress =
+  | { stage: "reading" }
+  | { stage: "unpacking" }
+  | { stage: "writing"; done: number; total: number }
+
 async function collectZipRecords(
   root: string,
   metaDir: string,
   includeChats: boolean,
   includeGit: boolean,
+  onFile?: (files: number) => void,
 ): Promise<Record<string, Uint8Array>> {
   const records: Record<string, Uint8Array> = {}
+  let fileCount = 0
   async function walk(dir: string, prefix: string, skipGit: boolean) {
     const names = await listDir(dir)
     for (const name of names) {
@@ -138,6 +153,8 @@ async function collectZipRecords(
       } else {
         const bytes = await readBytes(full)
         records[rel] = Uint8Array.from(bytes)
+        fileCount++
+        onFile?.(fileCount)
       }
     }
   }
@@ -158,24 +175,43 @@ export async function buildProjectZip(
   projectId: string,
   includeChats: boolean,
   includeGit: boolean,
+  onProgress?: (progress: ZipExportProgress) => void,
 ): Promise<ZipExportResult> {
   await sweepShareCache()
   await ensureCacheDir()
-  const records = await collectZipRecords(projectRoot(projectId), projectMetaDir(projectId), includeChats, includeGit)
+  onProgress?.({ stage: "collecting", files: 0 })
+  const records = await collectZipRecords(projectRoot(projectId), projectMetaDir(projectId), includeChats, includeGit, (files) =>
+    onProgress?.({ stage: "collecting", files }),
+  )
+  onProgress?.({ stage: "compressing", files: Object.keys(records).length })
   const zipped = zipSync(records)
+  onProgress?.({ stage: "writing" })
   const outPath = cachePath(`project_${projectId.slice(0, 8)}_${Date.now()}.zip`)
   await ReactNativeBlobUtil.fs.writeFile(outPath, Array.from(zipped), "ascii")
   return { path: `file://${outPath}`, size: zipped.length }
 }
 
 /** Share-export the zip via the share sheet */
-export async function exportProjectZip(projectId: string, includeChats: boolean, includeGit: boolean): Promise<void> {
-  const { path } = await buildProjectZip(projectId, includeChats, includeGit)
-  await Share.open({
-    url: path,
-    type: "application/zip",
-    title: "Exported Project",
-  })
+export async function exportProjectZip(
+  projectId: string,
+  includeChats: boolean,
+  includeGit: boolean,
+  onProgress?: (progress: ZipExportProgress) => void,
+): Promise<void> {
+  const { path } = await buildProjectZip(projectId, includeChats, includeGit, onProgress)
+  // The progress dialog covers the build only; close it before the system share sheet takes over.
+  onProgress?.({ stage: "sharing" })
+  try {
+    await Share.open({
+      url: path,
+      type: "application/zip",
+      title: "Exported Project",
+    })
+  } catch (err: any) {
+    const msg = String(err?.message ?? err)
+    if (/cancel|dismiss/i.test(msg)) return
+    throw err
+  }
 }
 
 /**
@@ -229,9 +265,15 @@ export interface ImportProjectResult {
 }
 
 /** Import a zip Project: unzip → strip one wrapper layer → copy into a new Project (`.cafebeeai/` meta separates into project-meta/<id>) */
-export async function importProjectZip(zipLocalPath: string, zipFileName: string): Promise<ImportProjectResult> {
+export async function importProjectZip(
+  zipLocalPath: string,
+  zipFileName: string,
+  onProgress?: (progress: ZipImportProgress) => void,
+): Promise<ImportProjectResult> {
+  onProgress?.({ stage: "reading" })
   const rawPath = zipLocalPath.replace(/^file:\/\//, "")
   const bytes = Uint8Array.from(await readBytes(rawPath))
+  onProgress?.({ stage: "unpacking" })
   const entries = unzipSync(bytes)
   const keys = Object.keys(entries).sort()
   if (keys.length === 0) throw new Error("Empty zip file")
@@ -248,6 +290,7 @@ export async function importProjectZip(zipLocalPath: string, zipFileName: string
   const root = projectRoot(project.id)
   const metaPrefix = `${PROJECT_CONFIG_DIR}/`
 
+  const writes: { key: string; target: string }[] = []
   for (const key of keys) {
     if (key.endsWith("/")) continue
     const rel = stripPrefix ? key.slice(stripPrefix.length) : key
@@ -263,9 +306,18 @@ export async function importProjectZip(zipLocalPath: string, zipFileName: string
     } else {
       target = joinPath(root, rel)
     }
+    writes.push({ key, target })
+  }
+
+  const total = writes.length
+  onProgress?.({ stage: "writing", done: 0, total })
+  let done = 0
+  for (const { key, target } of writes) {
     const dir = target.slice(0, target.lastIndexOf("/"))
     await ensureDir(dir)
     await ReactNativeBlobUtil.fs.writeFile(target, Array.from(entries[key]), "ascii")
+    done++
+    onProgress?.({ stage: "writing", done, total })
   }
   return { id: project.id, displayName, created: true }
 }

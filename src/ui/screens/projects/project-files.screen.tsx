@@ -20,7 +20,8 @@ import { projectGitStatus, type GitStatus } from "../../../core/git"
 import { buildDiffIndex, dirDirty, fileBadge, type DiffBadge } from "../../../core/git-status"
 import { RESERVED_SEGMENTS } from "../../../core/paths"
 import { unlinkRecursive, exists, joinPath, move } from "../../../core/fs"
-import { exportProjectZip, importFilesIntoProject } from "../../../core/import-export"
+import { exportProjectZip, importFilesIntoProject, type ZipExportProgress } from "../../../core/import-export"
+import { ProgressDialog } from "../../components/progress-dialog"
 import { showToast } from "../../../state/toast"
 import { showNotice } from "../../../state/notice"
 import { ConfirmDialog } from "../../components/confirm-dialog"
@@ -69,6 +70,9 @@ export function ProjectFilesScreen({ navigation, route }: Props) {
   const [includeGit, setIncludeGit] = useState(true)
   const [exporting, setExporting] = useState(false)
   const [exportDlg, setExportDlg] = useState(false)
+  const [exportProgress, setExportProgress] = useState<{ visible: boolean; message: string }>({ visible: false, message: "" })
+  // User closed the progress dialog: it stays hidden for the rest of this export (the export keeps running)
+  const exportDismissedRef = useRef(false)
   const keyboardLift = useKeyboardLift()
   const dlgStyle = dialogLiftStyle(keyboardLift)
   const renameInputRef = useModalInputFocus(renaming !== null)
@@ -301,14 +305,40 @@ export function ProjectFilesScreen({ navigation, route }: Props) {
     }
   }
 
+  const exportProgressMessage = (p: ZipExportProgress): string => {
+    switch (p.stage) {
+      case "collecting":
+        return p.files > 0 ? `Collecting files… ${p.files}` : "Collecting files…"
+      case "compressing":
+        return `Compressing ${p.files === 1 ? "1 file" : `${p.files} files`}…`
+      case "writing":
+        return "Writing archive…"
+      default:
+        return ""
+    }
+  }
+
   const doExport = async () => {
+    if (exporting) return
     setExporting(true)
     setExportDlg(false)
+    exportDismissedRef.current = false
+    setExportProgress({ visible: true, message: "Collecting files…" })
     try {
-      await exportProjectZip(projectId, includeChats, includeGit)
+      await exportProjectZip(projectId, includeChats, includeGit, (p) => {
+        // The progress dialog covers the build only: close it before the system share sheet takes over
+        if (p.stage === "sharing") {
+          setExportProgress({ visible: false, message: "" })
+          return
+        }
+        if (exportDismissedRef.current) return
+        setExportProgress({ visible: true, message: exportProgressMessage(p) })
+      })
     } catch (err: any) {
+      setExportProgress({ visible: false, message: "" })
       showNotice(String(err?.message ?? err), { title: "Export failed" })
     } finally {
+      setExportProgress({ visible: false, message: "" })
       setExporting(false)
     }
   }
@@ -320,11 +350,11 @@ export function ProjectFilesScreen({ navigation, route }: Props) {
         <View style={{ flexDirection: "row", alignItems: "center" }}>
           <IconButton icon="folder-plus-outline" size={20} onPress={() => setMkdirDlg(true)} />
           <IconButton icon="plus" size={20} onPress={doImport} />
-          <IconButton icon="export-variant" size={20} onPress={() => setExportDlg(true)} />
+          <IconButton icon="export-variant" size={20} disabled={exporting} onPress={() => setExportDlg(true)} />
         </View>
       ),
     })
-  }, [navigation, doImport])
+  }, [navigation, doImport, exporting])
 
   const segments = relDir ? relDir.split("/") : []
   const crumbs = (
@@ -520,11 +550,21 @@ export function ProjectFilesScreen({ navigation, route }: Props) {
             </AppDialog.Content>
             <AppDialog.Actions style={dialogCompact.actions}>
               <DialogButton onPress={() => setExportDlg(false)}>Cancel</DialogButton>
-              <DialogButton mode="contained" loading={exporting} onPress={doExport}>
+              <DialogButton mode="contained" loading={exporting} disabled={exporting} onPress={doExport}>
                 Export
               </DialogButton>
             </AppDialog.Actions>
           </AppDialog>
+
+          <ProgressDialog
+            visible={exportProgress.visible}
+            title="Exporting…"
+            message={exportProgress.message}
+            onDismiss={() => {
+              exportDismissedRef.current = true
+              setExportProgress({ visible: false, message: "" })
+            }}
+          />
 
           <AppDialog visible={conflict !== null} onDismiss={() => setConflict(null)} style={dlgStyle}>
             <AppDialog.Title style={dialogCompact.title}>Duplicate file names</AppDialog.Title>

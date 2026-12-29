@@ -1,7 +1,7 @@
 /**
  * Project management page: CRUD (create with default name My Project, rename, delete = permanent + confirmation).
  */
-import React, { useCallback, useLayoutEffect, useState } from "react"
+import React, { useCallback, useLayoutEffect, useRef, useState } from "react"
 import { FlatList, RefreshControl, StyleSheet, Text, View } from "react-native"
 import { useFocusEffect } from "@react-navigation/native"
 import { Card, IconButton, List, useTheme } from "react-native-paper"
@@ -15,7 +15,7 @@ import { dropProjectSessions } from "../../../state/chat"
 import { stopFsForProject } from "../../../state/staticfs"
 import { dropProjectUiStates } from "../../../core/ui-state"
 import { listProjects, createProject, renameProject, removeProject } from "../../../core/projects"
-import { importProjectZip } from "../../../core/import-export"
+import { importProjectZip, type ZipImportProgress } from "../../../core/import-export"
 import { DEFAULT_PROJECT_ID } from "../../../core/uuid"
 import { showToast } from "../../../state/toast"
 import { showNotice } from "../../../state/notice"
@@ -23,6 +23,7 @@ import { ConfirmDialog } from "../../components/confirm-dialog"
 import { dialogCompact } from "../../components/dialog-compact"
 import { DialogButton } from "../../components/dialog-button"
 import { AppDialog } from "../../components/app-dialog"
+import { ProgressDialog } from "../../components/progress-dialog"
 import { DialogTextInput } from "../../components/dialog-text-input"
 import { dialogLiftStyle, useKeyboardLift } from "../../use-keyboard-lift"
 import { useModalInputFocus } from "../../use-modal-input-focus"
@@ -39,6 +40,10 @@ export function ProjectManageScreen({ navigation }: { navigation: any }) {
   const [renameText, setRenameText] = useState("")
   const [deleting, setDeleting] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
+  const [importBusy, setImportBusy] = useState(false)
+  const [importProgress, setImportProgress] = useState<{ visible: boolean; message: string }>({ visible: false, message: "" })
+  // User closed the progress dialog: it stays hidden for the rest of this import (the import keeps running)
+  const importDismissedRef = useRef(false)
   const [refreshing, setRefreshing] = useState(false)
   const createInputRef = useModalInputFocus(creating)
   const renameInputRef = useModalInputFocus(renaming !== null)
@@ -108,19 +113,38 @@ export function ProjectManageScreen({ navigation }: { navigation: any }) {
     }
   }
 
+  const importProgressMessage = (p: ZipImportProgress): string => {
+    switch (p.stage) {
+      case "reading":
+        return "Reading archive…"
+      case "unpacking":
+        return "Unpacking…"
+      default:
+        return `Writing files… ${p.done}/${p.total}`
+    }
+  }
+
   const doImportZip = useCallback(async () => {
+    if (importBusy) return
+    setImportBusy(true)
     try {
       const result = await pick({ allowMultiSelection: false, mode: "import", type: ["application/zip"] })
       const doc = result[0]
       if (!doc) return
       const name = doc.name ?? "project.zip"
       let localPath = doc.uri
+      importDismissedRef.current = false
+      setImportProgress({ visible: true, message: "Reading archive…" })
       if (localPath.startsWith("content://")) {
         const copies = await keepLocalCopy({ destination: "cachesDirectory", files: [{ uri: doc.uri, fileName: name }] })
         const copy = copies[0]
         if (copy.status === "success" && copy.localUri) localPath = copy.localUri
       }
-      const imported = await importProjectZip(localPath.replace(/^file:\/\//, ""), name)
+      const imported = await importProjectZip(localPath.replace(/^file:\/\//, ""), name, (p) => {
+        if (importDismissedRef.current) return
+        setImportProgress({ visible: true, message: importProgressMessage(p) })
+      })
+      setImportProgress({ visible: false, message: "" })
       showToast(`Project imported: ${imported.displayName}`)
       await refresh()
       if (imported.id) {
@@ -128,10 +152,14 @@ export function ProjectManageScreen({ navigation }: { navigation: any }) {
         runtime.currentConversationId = null
       }
     } catch (err: any) {
+      setImportProgress({ visible: false, message: "" })
       if (err?.code === "DOCUMENT_PICKER_CANCELED") return
       showNotice(String(err?.message ?? err), { title: "Import failed" })
+    } finally {
+      setImportProgress({ visible: false, message: "" })
+      setImportBusy(false)
     }
-  }, [refresh])
+  }, [refresh, importBusy])
 
   // Create / import zip consolidated into PageHeader right-side icon buttons (aligned with the Provider management standard)
   useLayoutEffect(() => {
@@ -139,11 +167,11 @@ export function ProjectManageScreen({ navigation }: { navigation: any }) {
       headerRight: () => (
         <View style={{ flexDirection: "row", alignItems: "center" }}>
           <IconButton icon="plus" size={20} onPress={() => setCreating(true)} />
-          <IconButton icon="upload" size={20} onPress={() => setImporting(true)} />
+          <IconButton icon="upload" size={20} disabled={importBusy} onPress={() => setImporting(true)} />
         </View>
       ),
     })
-  }, [navigation, doImportZip])
+  }, [navigation, doImportZip, importBusy])
 
   return (
     <View style={[styles.screen, { paddingBottom: insets.bottom }]}>
@@ -227,6 +255,16 @@ export function ProjectManageScreen({ navigation }: { navigation: any }) {
         onConfirm={() => {
           setImporting(false)
           void doImportZip()
+        }}
+      />
+
+      <ProgressDialog
+        visible={importProgress.visible}
+        title="Importing…"
+        message={importProgress.message}
+        onDismiss={() => {
+          importDismissedRef.current = true
+          setImportProgress({ visible: false, message: "" })
         }}
       />
 
