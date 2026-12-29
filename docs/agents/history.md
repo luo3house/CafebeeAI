@@ -40,6 +40,10 @@ changed and what no longer exists. Guard clauses ("never re-add", "do not fix ba
   records on app-level hooks (app resume, conversation show, runner screen focus, after runner operations; trailing
   1.5s / max wait 2s debounce). Local forget only - no `/release`, no in-flight exemption, no polling timer; the next
   tool call creates a fresh empty env. Protocol change is breaking (no back-compat shim, same-commit rule).
+- **2026-12-29** - canary CI now sweeps all old `github-canary-*` releases (paginated prefix-filtered
+  `gh release delete --yes`, tags kept, stable untouched) after the APK passes `apksigner` verification and before
+  publishing, so only the newest canary remains (rule 32); an existing same-version tag is force-moved to the built
+  commit so the release still points at `$GITHUB_SHA`.
 
 ## Retired features
 
