@@ -74,7 +74,7 @@ changed and what no longer exists. Guard clauses ("never re-add", "do not fix ba
 Rule numbers are a stable interface: `src/**` comments, `.github/workflows/*.yml` and `packages/**` cite them by
 number. Numbers are therefore never reused and never renumbered. A rule that is retired keeps its number as a
 one-line tombstone in the root `AGENTS.md` rule index pointing here, and new rules take the next free number
-(44 = `run_javascript`). No rule has been retired yet - every number 1-43 is live.
+(44 = `run_javascript`). No rule has been retired yet - every number 1-44 is live.
 
 ## Known drift in code comments
 
@@ -86,13 +86,21 @@ touched); each row is a one-line comment or string correction waiting for a foll
 | D1 | `src/ui/screens/settings/settings.screen.tsx:38` | export dialog copy lists "(theme, reasoning mode, font size, **auto-approve**, completion notifications)" and only six kinds | the persisted keys are theme / reasoning mode / font scale / completion notifications / the two `experimental_*` keys; the stream carries all eight kinds (missing `v1/agentmode`, `v1/runner`) | high - user-visible copy |
 | D2 | `src/core/app-settings.ts:3` | header names "auto-approve writes" as a persisted preference | contradicts the schema comment at L34-36: the key exists only for old-backup tolerance | medium |
 | D3 | `src/core/app-settings.ts:7-8` | "The one-time ConfirmDialog before enabling auto-approve STAYS (rule 4)" | that dialog and page are gone; rule 4 is the tri-state agent mode | medium |
-| D4 | `src/app/app.ts:53` | "theme / reasoning mode / font scale / auto-approve hydrate" | `hydrateAppSettings` reads theme, reasoning mode, font scale, notifications and the experimental keys | medium |
+| D4 | `src/app/app.ts:57` | "theme / reasoning mode / font scale / auto-approve hydrate" | `hydrateAppSettings` reads theme, reasoning mode, font scale, notifications and the experimental keys | medium |
 | D5 | `src/ui/screens/chat/chat.screen.tsx:13` | "keystroke expansion runs in onChangeDraft via `expandSkillsOnEdit`" | no such export exists; expansion is send-time only (`expandSkillsAtSend`), as L214 of the same file states | medium |
-| D6 | `src/state/runnerflow.ts:55` | "a \"Reset environment\" action and, later, a status line" | no `resetEnvironment`; the API is `closeEnvironment` / `releaseForConversation` / `releaseForProject`, and the proxy holds only `active` | medium |
+| D6 | `src/state/runnerflow.ts:61` | "a \"Reset environment\" action and, later, a status line" | no `resetEnvironment`; the API is `closeEnvironment` / `releaseForConversation` / `releaseForProject`, and the proxy holds only `active` | medium |
 | D7 | `src/state/toolflow.ts:7` | "reads as OFF (approval required)" | tri-state vocabulary: unknown/missing reads as `ask` (L3-5 of the same file already say so) | low |
 | D8 | `src/ui/components/tool-card.tsx:226` | "when the mode auto-approved the call" | when the mode's permission is `approve` | low |
 | D9 | `src/ui/components/yaml-transfer.tsx:2-3` | "the four kind pages (Providers / Git Credentials / System Prompts / Skills header icons)" | six call sites: Providers, Git Credentials, Skills, Agent Mode, Runners and Settings; the System Prompt page has no transfer icons | medium |
 | D10 | `src/ui/screens/settings/skills.screen.tsx:4` | "Flows mirror the System Prompts page" | the singleton System Prompt editor (rule 35), not the retired registry page | low |
+| D11 | `src/core/transfer.ts:6,19,146` | "Seven kinds are live" / "seven kind modules" / "Settings accepts all seven" | `ALL_KINDS` carries eight kinds (`v1/agentmode` is missing); there are eight kind modules (app-settings is inline in transfer-registry) | medium |
+| D12 | `src/ui/screens/chat/agent-mode-edit.screen.tsx:2,13,66` | "13 rows" / "the 13 permissions" / "all 13 keys" | `ALL_TOOLS` has 14 tools | medium |
+| D13 | `src/ui/screens/chat/agent-mode-picker.screen.tsx:77` | fallback string `"ask 13"` | 14 tools (`"ask 14"`) | low |
+| D14 | `src/ui/screens/settings/runners.screen.tsx:80-81` | empty-state copy says the AI is "not offered the runner tools at all" until a runner exists | the four runner tools are always in `buildTools()` (rule 40); only `list_runners` reports no configured runner | medium - user-visible copy |
+| D15 | `src/ui/screens/settings/settings.screen.tsx:178` | "Export all data" description lists "providers, git credentials, prompts, skills, settings, runners" | the stream is all eight kinds: also `v1/agentmode` and `v1/tls_ca` (runner CA) | high - user-visible copy |
+| D16 | `src/ui/components/yaml-transfer.tsx:57` | `withSecrets` comment says "(providers / git credentials / full backup)" | also `runners` (`runners.screen.tsx:41` passes `withSecrets: true`) | medium |
+| D17 | `src/core/transfer-registry.ts:6-7` | "Backup stream order (frozen)" ends at `runner registry` | the actual `renderAcceptedYaml` order ends with `agent modes` (and the header also omits the `v1/agentmode` kind from its list) | medium |
+| D18 | `src/ui/screens/settings/settings.screen.tsx:45` | "The nine entries" | ten non-Debug entry rows (Providers, Projects, System Prompt, Skills, Skill Hub, Agent Mode, Background & Notifications, Remote Runner, Global Git Config, Experimental) | low |
 
 ## Known repo issues
 

@@ -98,6 +98,8 @@ iOS: <Library>/Application Support/cafebeeai/     Android: <filesDir>/cafebeeai/
 ├── git-options.json          # author name/email, sslVerify, hostKeyPolicy - rule 34
 ├── git-known_hosts           # TOFU-persisted host keys - rule 34
 ├── project-sweeper.json      # last orphan-sweeper run stamp (one run per 14 days)
+├── last-project.json         # last working project id ({ kind: "v1/last_project", project_id }) - device-local
+│                             #   UI memory, never exported
 ├── (secrets)                 # API keys, custom header values, git secrets and runner tokens live in
 │                             #   EncryptedStorage (Keychain / EncryptedSharedPreferences), NOT in a file - rule 29
 ├── project-meta/             # app-owned per-project state, outside the Project dir (see history for the move)
@@ -123,12 +125,14 @@ src/
   app/        # singletons (kApp bootstrap) / navigator / theme (frozen token blocks, fs()) / constants
   core/       # storage + domain: fs, file-sniff, paths, projects, chats, config, secrets, providers, system-prompts,
               #   skills, skill-hub, agent-modes, git{,-options,-credentials,-cred-yaml,-status}, zip-pack, format,
-              #   async-json, ui-state, project-sweeper, import-export, text-editor, base64, uuid, lazy;
+              #   async-json, ui-state, project-sweeper, last-project, providers-cleanup, export-downloads,
+              #   import-export, text-editor, base64, uuid, lazy;
               #   transfer engine = transfer + transfer-registry + app-settings + the per-kind *-transfer modules;
               #   runner = runners, runner-tls, runner-ca, runner-protocol, runner-client, runner-extract
   llm/        # openai-client (XHR + SSE) / chat (agent loop, retry, AGENTS.md injection) / tools / eval-doc
   state/      # valtio stores: runtime, chat (session registry), toolflow, evalflow, runnerflow, unread, answer,
-              #   reasoning, staticfs, git, notifications, notification-nav, modelpicker, notice, toast, settings
+              #   reasoning, follow-up, staticfs, git, notifications, notification-nav, modelpicker, notice, toast,
+              #   settings
   ui/
     components/   # markdown, reasoning-block, tool-card, message-bubble, app-dialog, confirm-dialog, dialog-button,
                   #   dialog-compact, app-pressable, option-row, tag-button, code-block, mirrored-scroll,
@@ -136,12 +140,14 @@ src/
     host/         # global-hosts (Snackbar + problem notice) and eval-host (hidden run_javascript WebViews)
     screens/chat/      # chat, message-list, chat-input-bar, input-more-panel, stream-indicator, conversations,
                        #   model-picker, agent-mode-picker, agent-mode-edit, draft-editor, skill-hint-strip,
-                       #   runner-chip-strip, runner-summary, runner-cli, tool-detail, answer-full, reasoning-full
-    screens/projects/  # projects, project-files, file-preview, empty-project-wizard, static-fs, static-fs-root-picker
+                       #   follow-up-strip, follow-up-full, runner-chip-strip, runner-summary, runner-cli,
+                       #   tool-detail, answer-full, reasoning-full
+    screens/projects/  # project-manage, project-files, file-preview, empty-project-wizard, static-fs, static-fs-root-picker
     screens/settings/  # settings, providers, provider-form, about, system-prompt (singleton editor), skills,
-                       #   skill-hub, experimental, background, git-credentials, git-options, git-config,
-                       #   git-trusted-hosts, runners, runner-form, runner-ca
-    screens/git/       # git-control (Remote/Pull/Push), git-remote, clone
+                       #   skill-hub, experimental, background-notifications, battery-optimization,
+                       #   git-credentials, git-options, git-trusted-hosts, remote-runner, runners, runner-form,
+                       #   runner-ca
+    screens/git/       # git-control (Remote/Pull/Push), git-remote, git-clone, git-config
     screens/shared/    # text-editor (validate/onSave contract, monospace, readOnly viewer)
     screens/debug/     # debug showcase + git / zip / notification harnesses (APP_DEBUG-gated)
   vendor/     # pre-existing misc library - do not edit
