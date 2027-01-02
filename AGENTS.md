@@ -36,6 +36,8 @@ npm run tsc          # tsc --noEmit
   [Known repo issues](docs/agents/history.md#known-repo-issues).
 - `npm run debug:fs` is a host-side sandbox debugger (pulls the debuggable app's `<filesDir>` over adb and serves a
   browser UI). It ships nothing in the APK and force-stops the app before any write.
+- `npm run splash:generate` regenerates the Android launch-screen assets from `sketch/splash-logo.svg` (rule 45; it
+  rewrites `AndroidManifest.xml` without comments - restore them).
 - `packages/cafebeeai-runner` is a standalone Node service with no root entry points:
   `cd packages/cafebeeai-runner && npm install && npm run dev | build | typecheck`.
 
@@ -213,6 +215,7 @@ Numbered 1-44; the number is the citation used across the codebase. Full text is
 42. [Runner user exec console](docs/agents/integrations.md#rule-42--runner-user-exec-console) - the human's own exec in the conversation's environment; the transcript is page memory only; Close is a force close.
 43. [zip_directory](docs/agents/tools-and-permissions.md#rule-43--zip_directory) - the `base` + `paths` grammar shared with `runner_upload`; 128 MB / 10 000 files.
 44. [run_javascript](docs/agents/tools-and-permissions.md#rule-44--run_javascript) - a hidden one-shot WebView, browser DOM (not Node), sealed network, 32 757 B code / 10 s / 64 KB result.
+45. [Launch screen](docs/agents/android-release-ci.md#rule-45--launch-screen) - `react-native-bootsplash` from `sketch/splash-logo.svg`; system day/night only (`values-night` hand-written); hide after nav ready + `kApp().ready`, each capped at 2 s.
 
 ## Docs map
 
@@ -223,7 +226,7 @@ Numbered 1-44; the number is the citation used across the codebase. Full text is
 | [docs/agents/ui-conventions.md](docs/agents/ui-conventions.md) | rules 1, 2, 11, 12, 15, 16, 17, 18, 20, 21, 22, 25, 26, 27, 31 + theme and navigation conventions |
 | [docs/agents/files-page.md](docs/agents/files-page.md) | rule 19 |
 | [docs/agents/storage-and-transfer.md](docs/agents/storage-and-transfer.md) | rules 29, 30, 38 + data layout notes + the `lazyInit` singleton convention |
-| [docs/agents/android-release-ci.md](docs/agents/android-release-ci.md) | rules 13, 32 |
+| [docs/agents/android-release-ci.md](docs/agents/android-release-ci.md) | rules 13, 32, 45 |
 | [docs/agents/integrations.md](docs/agents/integrations.md) | rules 33, 34, 37, 39, 40, 42 |
 | [docs/agents/gotchas.md](docs/agents/gotchas.md) | every hard-won library and platform trap, flat and linkable |
 | [docs/agents/history.md](docs/agents/history.md) | timeline, retired features, rule tombstones, known comment drift, known repo issues |

@@ -187,12 +187,12 @@ function HomeDrawer() {
   )
 }
 
-export function RootNavigator() {
+export function RootNavigator({ onReady }: { onReady?: () => void }) {
   const Stack = kScreenNavigator()
   const navigationTheme = useNavigationTheme()
   const theme = useTheme<MD3Theme>()
   return (
-    <NavigationContainer ref={kNavigationRef()} theme={navigationTheme}>
+    <NavigationContainer ref={kNavigationRef()} theme={navigationTheme} onReady={onReady}>
       <Stack.Navigator screenOptions={stackScreenOptions(theme)}>
         <Stack.Screen name="Home" component={HomeDrawer} options={{ headerShown: false }} />
         <Stack.Screen name="ProjectManage" component={ProjectManageScreen} options={{ title: "Projects" }} />

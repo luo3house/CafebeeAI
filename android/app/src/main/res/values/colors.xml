@@ -1,3 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="bootsplash_background">#f5f0e6</color>
 </resources>

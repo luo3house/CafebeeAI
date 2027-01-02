@@ -7,6 +7,7 @@ import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
 import com.facebook.react.defaults.DefaultReactActivityDelegate
+import com.zoontek.rnbootsplash.RNBootSplash
 
 class MainActivity : ReactActivity() {
 
@@ -18,6 +19,7 @@ class MainActivity : ReactActivity() {
    * onSaveInstanceState is deliberately untouched - saving is harmless once nothing restores from it.
    */
   override fun onCreate(savedInstanceState: Bundle?) {
+    RNBootSplash.init(this, R.style.BootTheme)
     super.onCreate(null)
     // Notification tap cold start: the intent extras arrive before the JS bridge exists, so the module
     // stores them and getInitialTap() hands them to the first ChatScreen mount.

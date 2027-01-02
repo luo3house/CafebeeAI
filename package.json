@@ -12,6 +12,7 @@
     "build:web": "webpack --mode production --config webpack.config.js",
     "lint": "eslint . --quiet",
     "tsc": "tsc --noEmit",
+    "splash:generate": "react-native-bootsplash generate sketch/splash-logo.svg --platforms=android --background=F5F0E6 --logo-width=120 --assets-output=assets/bootsplash",
     "debug:fs": "tsx scripts/dev-sandbox-server.ts"
   },
   "dependencies": {
@@ -31,6 +32,7 @@
     "react-dom": "^19.2.3",
     "react-native": "0.85.3",
     "react-native-blob-util": "^1.1.1",
+    "react-native-bootsplash": "7.4.1",
     "react-native-config": "^1.6.1",
     "react-native-encrypted-storage": "^4.0.3",
     "react-native-gesture-handler": "^3.0.1",
